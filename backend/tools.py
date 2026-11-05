@@ -1362,6 +1362,166 @@ LOCAL_TOOLS = LOCAL_TOOLS | {"run_compute"}
 # 这里只是 agent 侧 wait 的兜底，给足排队 + 宽限回收余量。
 TIMEOUTS["run_compute"] = 1800
 
+# 数据展示工具（2026-11-05）：把数据集里的真实曲线画成 ADS Data Display
+# （.dds 文件）。渲染全程在 ADS 自带 python.exe 的独立子进程里跑（见
+# addon/ads_agent/dds_runner.py），后端只拼 DisplaySpec、收结果 JSON，不进
+# toolserver、不压 ADS 主线程；由 agent._build_data_display 驱动，所以同
+# run_compute 一样归入 LOCAL_TOOLS。
+# 契约：docs/数据展示窗口生成_接口契约_2026-11-05.md §1 / §2 / §12。
+TOOLS.append({
+    "type": "function",
+    "function": {
+        "name": "build_data_display",
+        "description": (
+            "把数据集里的真实曲线画进 ADS 数据展示窗口（Data Display，.dds）："
+            "矩形图/堆叠图、Smith 圆图、极坐标图、列表图，一次最多 8 个图。"
+            "渲染在 ADS 自带的 python.exe 子进程里完成，不会卡住 ADS 界面。"
+            "返回结果 JSON：ok / dds_path / plots / traces / invalid / markers / "
+            "degraded；失败时给 error，或 ok=false 配 reason。"
+            "用法要点：①先用 read_traces 或 read_dataset 拿到真实的变量名"
+            "（如 \"dB(S(2,1))\"、\"Vout\"），不要凭印象编表达式——编错的表达式"
+            "不会报错，只会进 invalid；②rect/stacked 只吃实数量，复数量必须用 "
+            "dB()/mag()/phase()/real()/imag() 包起来（smith/polar 直接吃复数，"
+            "不要再包 dB()）；③skeleton.kind=\"template\" 会复刻 Insert Template "
+            "的观感，但模板只提供版式，表达式仍然按 plots 填；④grid 的列数写 "
+            "cols（也可写 columns），不写就把所有图排成一行。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dataset": {
+                    "type": "string",
+                    "description": "数据集文件（.ds）的绝对路径；直接抄 "
+                                   "read_dataset 返回的 path 或 run_simulation "
+                                   "给的 dataset_path",
+                },
+                "plots": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 8,
+                    "description": "要画的图，1..8 项，按数组顺序排进显示窗口",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "kind": {
+                                "type": "string",
+                                "enum": ["rect", "stacked", "smith", "polar",
+                                         "list"],
+                                "description": "rect=矩形图、stacked=堆叠图"
+                                               "（这两个只吃实数量）；smith=Smith "
+                                               "圆图、polar=极坐标图（吃复数）；"
+                                               "list=列表图（纯数值表格）",
+                            },
+                            "title": {
+                                "type": "string",
+                                "description": "图标题；不写就用表达式当标题",
+                            },
+                            "expressions": {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": {"type": "string"},
+                                "description": "trace 表达式，变量名必须来自 "
+                                               "read_traces（如 \"dB(S(2,1))\"）",
+                            },
+                            "markers": {
+                                "type": "array",
+                                "description": "该图上的 marker（可选）",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {
+                                            "type": "string",
+                                            "description": "marker 名字；不写自动命名",
+                                        },
+                                        "type": {
+                                            "type": "string",
+                                            "enum": ["max", "min", "peak",
+                                                     "valley", "normal"],
+                                            "description": "max/min/peak/valley "
+                                                           "自动找极值；normal 是"
+                                                           "普通点，配 indep_value 用",
+                                        },
+                                        "indep_value": {
+                                            "type": "string",
+                                            "description": "marker 放在哪个自变量"
+                                                           "值上（如 \"2.4GHz\"），"
+                                                           "normal marker 需要",
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                        "required": ["kind", "expressions"],
+                    },
+                },
+                "skeleton": {
+                    "type": "object",
+                    "description": "显示窗口版式：blank=空白窗口自动排版；"
+                                   "template=套用 Insert Template 模板（默认 blank）",
+                    "properties": {
+                        "kind": {
+                            "type": "string",
+                            "enum": ["blank", "template"],
+                            "description": "默认 blank",
+                        },
+                        "template": {
+                            "type": "string",
+                            "description": "skeleton.kind=\"template\" 时要套的"
+                                           "模板名（见 addon/ads_agent/dds_templates.json）",
+                        },
+                        "trim_extra_plots": {
+                            "type": "boolean",
+                            "description": "模板图位比 plots 多时，把多余的空图"
+                                           "删掉（默认 true）",
+                        },
+                    },
+                },
+                "grid": {
+                    "type": "object",
+                    "description": "图在窗口里的网格排布；不写就按 plots 个数排成一行",
+                    "properties": {
+                        "rows": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "行数（默认 1）",
+                        },
+                        "cols": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "列数（默认 = plots 个数）；也可写 columns",
+                        },
+                    },
+                },
+                "page": {
+                    "type": "string",
+                    "description": "窗口里的页名（默认 \"显示\"）",
+                },
+                "output": {
+                    "type": "object",
+                    "description": "输出的 dds 文件位置；不写就放到数据集同目录、"
+                                   "按数据集名命名",
+                    "properties": {
+                        "dir": {
+                            "type": "string",
+                            "description": "输出目录（绝对路径）",
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "文件名（不含 .dds，不能带路径分隔符"
+                                           "或冒号）",
+                        },
+                    },
+                },
+            },
+            "required": ["dataset", "plots"],
+        },
+    },
+})
+LOCAL_TOOLS = LOCAL_TOOLS | {"build_data_display"}
+# 后端侧等待上限（秒）：真正的硬预算在渲染子进程内部（dds_runner 默认
+# 180 秒超时并回收子进程），这里只是 agent 侧兜底的余量。
+TIMEOUTS["build_data_display"] = 300
+
 # 原厂模型包工具：由后端读取 Workspace 的模型清单来回答（纯读本地清单，
 # 不必把 ADS 叫起来），只有真正要动 ADS 库的导入/验证才派发到 ADS 端。
 # 目标 Workspace 一律由**可信应用上下文**（ADS 当前打开的工作区）绑定，

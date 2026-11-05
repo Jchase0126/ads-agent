@@ -298,8 +298,86 @@ def test_tool_result_summary_is_structured_and_valid_json():
     contains(out["variables"][-1], "省略")
     ok(len(out["note"]) < 1200, "长字符串截断但有界")
     contains(out["note"], "截断")
-    ok("traces" not in out or isinstance(out["traces"], str),
-       "大数组一律收拢为提示，不整段塞给模型")
+    tr = out.get("traces")
+    ok(isinstance(tr, dict), "traces 保留结构化数值，不再折叠成一行提示")
+    contains(json.dumps(tr, ensure_ascii=False), "y_min", "摘要能带出数值统计")
+    one = tr["dB(S(2,1))"]
+    ok(len(one["x"]) <= agent._TRACE_SAMPLE_CAP, "点列有界抽样，不整段塞给模型")
+    eq(one.get("sampled"), True, "抽样点必须显式标 sampled")
+
+
+def test_tool_result_notes_surface_degradations_to_the_user():
+    """布局降级/仿真前提醒/失败原因要能到达面板，而不是埋在 JSON 里。"""
+    result = {"ok": True,
+              "layout_report": {"method": "auto（信号流布局）",
+                                "degradations": [
+                                    {"code": "main_fallback",
+                                     "detail": "这张图里没有端口符号(MOUT/MTERM/TERMG)"},
+                                    {"code": "annot_unresolved",
+                                     "detail": "A3 的标注在 4 轮候选扫描内无可用位置"},
+                                ]},
+              "sim_readiness": {"problems": [], "warnings": ["MSTEP 未标注宽度"]},
+              "annotation_issues": ["U1 标注可能与 R2 重叠"]}
+    notes = agent._tool_result_notes("build_schematic", result, True)
+    text = " / ".join(notes)
+    contains(text, "布局降级 main_fallback")
+    contains(text, "布局降级 annot_unresolved")
+    contains(text, "仿真前提醒：MSTEP 未标注宽度")
+    contains(text, "标注问题：U1 标注可能与 R2 重叠")
+    not_contains(text, "失败", "成功的工具不得被说成失败")
+    eq(agent._tool_result_notes("run_simulation", {"ok": True, "status": "done"}, True), [],
+       "没有降级/警告时不硬造提示")
+    failed = agent._tool_result_notes("build_schematic", {"error": "R-20 违规"}, False)
+    contains(" / ".join(failed), "失败：R-20 违规")
+    # 只做措辞提取：绝不改动工具返回体本身
+    eq(result["layout_report"]["degradations"][0]["code"], "main_fallback")
+
+
+def test_tool_result_event_carries_elapsed_and_notes():
+    """tool_result 事件要带耗时与提示；tool 消息仍是完整 JSON（协议不能变）。"""
+    turn = agent.Turn({"llm_model": "m"}, [])
+    messages, events = [], []
+    payload = {"ok": False, "error": "引脚 P1 不存在",
+               "layout_report": {"degradations": [{"code": "row_crash_accepted",
+                                                   "detail": "第 3 行仍重叠"}]}}
+    turn._emit_tool_message(messages, {"id": "c1", "function": {"name": "build_schematic"}},
+                            "build_schematic", payload, events.append, ok=False,
+                            elapsed_ms=1234.6)
+    ev = events[-1]
+    eq(ev["type"], "tool_result")
+    eq(ev["ok"], False)
+    eq(ev["elapsed_ms"], 1234, "耗时按毫秒整数下发")
+    contains(" / ".join(ev["notes"]), "失败：引脚 P1 不存在")
+    contains(" / ".join(ev["notes"]), "布局降级 row_crash_accepted")
+    eq(len(messages), 1, "协议上 tool 消息必须补上")
+    eq(json.loads(messages[0]["content"])["error"], "引脚 P1 不存在",
+       "tool 消息内容仍是完整 JSON，不受提示裁剪影响")
+
+
+def test_finalize_streams_the_summary_turn():
+    """总结轮正文要流式下发（过去只有一行"正在整理已有结果…"然后长时间静默）。"""
+    from unittest.mock import patch
+    turn = agent.Turn(CFG, [])
+    events = []
+
+    def stream(cfg, messages, **kw):
+        on_content = kw.get("on_content")
+        for part in ("结论", "：S11 达标"):
+            if on_content:
+                on_content(part)
+        return {"role": "assistant", "content": "结论：S11 达标", "complete": True}, None
+
+    with patch.object(agent.llm, "chat_stream", stream):
+        turn._finalize(CFG, [{"role": "user", "content": "需求"}], events.append)
+    deltas = [e for e in events if e["type"] == "content_delta"]
+    eq(len(deltas), 2, "总结轮增量要下发")
+    eq("".join(d["text"] for d in deltas), "结论：S11 达标")
+    finals = [e for e in events if e["type"] == "assistant"]
+    eq(len(finals), 1, "最终完整文本只发一次（面板就地替换，不重复追加）")
+    eq(finals[0]["text"], "结论：S11 达标")
+    phases = [e["phase"] for e in events if e["type"] == "context_usage"]
+    eq(phases, ["request", "streaming", "response"],
+       "总结轮也要有 streaming 阶段的用量刷新（过去一句不发）")
 
 
 def test_context_budget_keeps_system_requirement_and_tail():

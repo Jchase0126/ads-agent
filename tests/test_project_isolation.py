@@ -468,6 +468,56 @@ def test_tool_activity_collapses_and_restores():
     worker._running = False
 
 
+def test_tool_result_notes_and_elapsed_reach_the_activity_row():
+    """工具结论过去在面板被整个丢弃；现在要进折叠行的 tool_notes 与耗时。"""
+    w = _new_panel(("A",), active="A")
+    worker = _send(w, "run")
+    worker.event_received.emit({"type": "tool_call", "name": "build_schematic",
+                                "arguments": {}})
+    worker.event_received.emit({
+        "type": "tool_result", "name": "build_schematic", "ok": True,
+        "summary": "{}", "elapsed_ms": 2400,
+        "notes": ["布局降级 main_fallback：这张图里没有端口符号(MOUT/MTERM/TERMG)",
+                  "仿真前提醒：MSTEP 未标注宽度"],
+    })
+    entry = w._activity_entry
+    eq(entry["tool_notes"], ["布局降级 main_fallback：这张图里没有端口符号(MOUT/MTERM/TERMG)",
+                             "仿真前提醒：MSTEP 未标注宽度"], "提示要落到折叠行数据层")
+    eq(entry["tool_ms"], 2400, "工具耗时来自后端时钟，累计到折叠行")
+    eq(entry["events"], [], "仍然不把工具详情写进 events（只进后台日志）")
+    row = next(w.chat.itemWidget(w.chat.item(i)) for i in range(w.chat.count())
+               if isinstance(w.chat.itemWidget(w.chat.item(i)), panel.ActivityRow))
+    contains(row.toggle.text(), "2 条工具提示", "标题要让人知道有提示可看")
+    contains(row.toggle.text(), "工具耗时 2.4 秒", "慢在哪一步要能事后回看")
+    contains(row._body_text(), "布局降级 main_fallback")
+    # 重复的降级不能刷成一串（同一出口每个元件都会触发一次）
+    worker.event_received.emit({"type": "tool_result", "name": "build_schematic",
+                                "ok": True, "summary": "{}", "elapsed_ms": 600,
+                                "notes": ["布局降级 main_fallback：这张图里没有端口符号(MOUT/MTERM/TERMG)"]})
+    eq(len(entry["tool_notes"]), 2, "同一提示只保留一条")
+    eq(entry["tool_ms"], 3000, "耗时仍要累计")
+    worker.event_received.emit({"type": "done"})
+    worker._running = False
+
+
+def test_tool_notes_survive_project_switch():
+    """切到别的项目时工具提示照常记账（数据层不看前景），重画时不丢。"""
+    w = _new_panel(("A", "B"), active="A")
+    w._apply_project("B", create=True)
+    worker = _send(w, "runA")
+    worker.event_received.emit({"type": "tool_call", "name": "build_schematic",
+                                "arguments": {}})
+    worker.event_received.emit({"type": "tool_result", "name": "build_schematic",
+                                "ok": False, "summary": "{}", "elapsed_ms": 800,
+                                "notes": ["失败：引脚 P1 不存在"]})
+    entry = w._activity_entry
+    w._apply_project("A", create=True)
+    w._rebuild()
+    eq(entry["tool_notes"], ["失败：引脚 P1 不存在"], "切走再回来提示还在")
+    eq(entry["tool_ms"], 800)
+    worker._running = False
+
+
 def test_input_clipboard_buttons():
     w = _new_panel(("A",), active="A")
     w.input.setPlainText("abc")

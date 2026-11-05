@@ -185,6 +185,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 _TMPDIRS: list = []
 
 try:
+    from PySide6.QtCore import QObject, Signal  # noqa: E402
     from PySide6.QtWidgets import QApplication  # noqa: E402
 except ImportError as _e:  # pragma: no cover
     print(f"需要 PySide6 才能跑面板段：{_e}")
@@ -202,11 +203,29 @@ import panel  # noqa: E402
 _APP = None
 
 
-class _StubWorker:
-    """不发真实 HTTP 的 ChatWorker 替身（面板只走 _on_event 手动驱动）。"""
+class _StubWorker(QObject):
+    """不发真实 HTTP 的 ChatWorker 替身（面板只走 _on_event 手动驱动）。
 
-    def __init__(self, *args, **kwargs):
-        pass
+    必须和真实 ChatWorker 一样带 event_received / failed / finished 三个信号：
+    pytest 把多个测试文件导入同一进程时，`panel.ChatWorker` 是全局的，
+    本文件的替身会覆盖别的测试文件装好的替身（2026-11-05 实测：
+    `pytest tests/test_project_isolation.py tests/test_thinking.py` 里
+    项目隔离的用例全红，报 '_StubWorker' object has no attribute
+    'event_received'）。带齐信号后谁覆盖谁都能用。
+    tests/run_tests.py 每个用例起独立子进程，不会暴露这个问题。
+    """
+
+    event_received = Signal(dict)
+    failed = Signal(str)
+    finished = Signal()
+
+    def __init__(self, messages=None, allow_python=True, model="", parent=None):
+        super().__init__(parent)
+        # 与真实 ChatWorker 同名属性：同进程里本替身可能被别的测试文件借用，
+        # 那些用例会读 worker.messages / allow_python / model 来断言本轮请求。
+        self.messages = list(messages or [])
+        self.allow_python = allow_python
+        self.model = model
 
     isRunning = lambda self: False  # noqa: E731
     start = lambda self: None  # noqa: E731

@@ -67,6 +67,7 @@ CASES = [
     ("test_netlist_check.py", "网表级电气等价校验：解析/划分/破坏实验", "logic", False),
     ("test_rf_audit.py", "射频物理审查：单位/闭式阻抗/MTEE 角色/宽度/Layout 几何/诚实标注", "logic", False),
     ("test_sp_traces.py", "S 参数矩阵表达式与 dB 曲线", "logic", False),
+    ("test_dataset_guard.py", "数据集完整性：破坏性写入拦截 / 读失败结构化 / CSV 旁路", "logic", False),
     ("test_rfcalc.py", "RF 计算引擎：传输线/噪声/杂散/偏置公式", "logic", False),
     ("test_toolserver_busy.py", "toolserver 忙碌状态 / 多作业互不干扰", "http", False),
     ("test_toolserver_lifecycle.py", "工具服务线程恢复 / 独占端口 / 配置变化", "http", False),
@@ -91,6 +92,7 @@ CASES = [
     ("test_design_persist.py", "持久化：保存失败上账 / 检查点 / 幂等 / 并发串行 / 迁移", "logic", False),
     ("test_design_workspace.py", "工作区绑定：跨工作区拦截 / 网表指纹复用验证", "logic", False),
     ("test_llm_integrity.py", "LLM：流完整性 / 残缺参数拦截 / 结果摘要 / 上下文预算 / 免密", "logic", False),
+    ("test_tool_result_data_fidelity.py", "工具结果保真：读数摘要带数值 / 抽稀有界保极值 / error 透传", "logic", False),
     ("test_project_store.py", "会话原子保存 / 备份恢复", "logic", False),
     # ---- 可分发改造（2026-10-07 新增）----
     ("test_paths.py", "统一路径解析：双根 / 中文空格路径 / 首启模板", "logic", False),
@@ -113,6 +115,16 @@ CASES = [
     ("test_model_import_flow.py", "模型包导入编排：操作恢复 / 用户选择 / 取消 / 幂等", "logic", False),
     ("test_model_open_http.py", "原生列表打开路由：可信上下文注入 / 越权拦截 / 失败如实报码", "http", False),
     ("test_model_deps_gate.py", "模型依赖指纹与仿真缓存/条件门禁", "logic", False),
+    # ---- 2026-11-05 数据展示（DDS）生成 P0：规格规范化 / 复核规则 / 子进程协议 ----
+    # 两者都是纯逻辑离线测试：不 import keysight、不起 DDS 子进程（子进程用 mock）。
+    ("test_dds_display.py", "DDS 规格：表达式转换 / 实数量判定 / 规范化 / 可行性预检", "logic", False),
+    ("test_dds_runner.py", "DDS 子进程：安装探测 / 噪音过滤 / 结果读回与补齐 / 故障转人话", "logic", False),
+    # ---- 2026-11-05 数据展示（DDS）生成 P1/P2：变量枚举 / 版式推荐 / 对话工具 ----
+    # 同样是离线测试：不装 ADS、不 import keysight 也要全绿。
+    ("test_dds_vars.py", "DDS 变量枚举：数据集解析 / 结果写文件读回 / 各类故障转人话", "logic", False),
+    ("test_dds_suggest.py", "DDS 版式推荐：变量分类 / 候选表达式 / 模板选型 / 规格可直接渲染", "logic", False),
+    ("test_build_data_display_tool.py", "DDS 对话工具：schema 形状 / 本地工具不分派 / 参数校验 / 规格拼装", "logic", False),
+    ("test_dds_endpoints.py", "DDS HTTP 端点：/dds/suggest 与 /dds/render 的校验 / 分发 / 状态码", "logic", False),
     # ---------------- qt ----------------
     ("test_project_isolation.py", "项目会话隔离 / 如实报告仿真行为", "qt", True),
     ("test_design_isolation.py", "设计结果页：项目隔离与重启恢复", "qt", True),

@@ -116,6 +116,168 @@ def _clip_val(v, list_cap=_TOOL_LIST_CAP, str_cap=_TOOL_STR_CAP):
     return v
 
 
+# ---------------------------------------------------------------------------
+# read_traces / read_dataset：保数值压缩（不是"整段塞回"，也不是"折叠成提示"）
+# ---------------------------------------------------------------------------
+# 背景（2026-11-05）：这两个工具的返回体里，模型下结论所需的**全部**数值都在
+# ``traces`` / ``expressions`` 这两个 dict 里，而通用规则会把它们替换成一行
+# "（dict，共 N 项，已省略；需要时明确指定重新读取）"。模型因此一个数字都没
+# 拿到，只好改用 run_python 自己读 .ds —— 那一步把数据集写坏，整轮就断在
+# "工具调了、数据没有"。
+#
+# 现在的规则是**保数值压缩**：
+#   * 统计量（n_points / x_range / y_min / y_max / y_mean / 极值所在频点）一个
+#     不少，全部基于工具真实返回的完整数组计算；
+#   * 点列抽稀到 ``_TRACE_SAMPLE_CAP`` 以内并显式标 ``sampled: true``，
+#     模型据此知道"完整点数见 n_points，坐标是抽样点"；
+#   * ``error`` / ``hint`` 原样透传，读失败的原因不能被"省略"掉。
+# 绝不补值、不猜值、不四舍五入，也不改动入参（纯函数，便于单测）。
+_TRACE_SAMPLE_CAP = 96        # 每条曲线最多带多少 (x, y) 抽样点
+_TRACE_LIST_CAP = 200         # columns 这类元信息列表的裁剪上限
+
+
+def _is_num(v) -> bool:
+    """真正的有限数值：bool 不算，NaN/±inf 与字符串数字都不算。"""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(v))
+    except (TypeError, ValueError, OverflowError):  # pragma: no cover — 防御
+        return False
+
+
+def _downsample_points(x: list, y: list, cap: int) -> tuple:
+    """保极值的等宽分桶抽样：每桶取 y 最小与最大的两点，首末点必留。
+
+    与 ``addon/ads_agent/ads_ops.py`` 的 ``_downsample_minmax`` 同一套思路
+    （桶内取极值、按 x 顺序输出），区别是本函数**保证**输出不超过 ``cap``：
+    桶数按 cap 反推（2*桶数 + 首末两点 ≤ cap），因此不必再事后截断。
+    抽稀只影响"极值落在哪个频点"的粒度，不影响 y_min / y_max / y_mean ——
+    那三个量始终基于完整数组计算。
+    """
+    n = len(x)
+    if cap <= 0 or n <= cap:
+        return list(x), list(y)
+    buckets = max(1, (cap - 2) // 2)
+    width = n / buckets
+    picked = {0, n - 1}
+    for b in range(buckets):
+        lo = int(b * width)
+        hi = int((b + 1) * width)
+        if hi <= lo:
+            hi = min(lo + 1, n)
+        if lo >= n:
+            break
+        chunk = range(lo, min(hi, n))
+        if len(chunk) <= 0:
+            continue
+        picked.add(min(chunk, key=lambda i: y[i]))
+        picked.add(max(chunk, key=lambda i: y[i]))
+    order = sorted(picked)[:cap]
+    return [x[i] for i in order], [y[i] for i in order]
+
+
+def _compress_trace_result(traces: dict):
+    """``read_traces`` 的 ``traces`` → 每表达式一份"可下结论"的数值摘要。
+
+    返回 None 表示形状不认识，交由通用规则兜底（不猜结构、不硬编造字段）。
+    """
+    if not isinstance(traces, dict):
+        return None
+    out = {}
+    for expr, entry in list(traces.items())[:_TOOL_LIST_CAP]:
+        key = _clip_val(str(expr), str_cap=200)
+        if not isinstance(entry, dict):
+            out[key] = _clip_val(entry)
+            continue
+        if "error" in entry:
+            # 读失败的原因必须原样到达模型（只按通用字符串上限裁剪）
+            out[key] = _clip_val(entry)
+            continue
+        comp = {}
+        for k in ("source", "expr", "x_name", "y_name", "x_unit", "y_unit"):
+            if k in entry:
+                comp[k] = _clip_val(entry[k])
+        xs, ys = entry.get("x"), entry.get("y")
+        declared = entry.get("n_points")
+        if isinstance(declared, int) and not isinstance(declared, bool):
+            comp["n_points"] = declared
+        elif isinstance(xs, list):
+            comp["n_points"] = len(xs)
+        points = []
+        if isinstance(xs, list) and isinstance(ys, list):
+            points = [(a, b) for a, b in zip(xs, ys) if _is_num(a) and _is_num(b)]
+            dropped = min(len(xs), len(ys)) - len(points)
+            if dropped > 0:
+                # NaN / ±inf / 非数值点：如实报数，不假装它们算进了统计量
+                comp["non_finite_points"] = dropped
+        if points:
+            xv = [a for a, _ in points]
+            yv = [b for _, b in points]
+            fv = [float(b) for b in yv]
+            i_min = min(range(len(fv)), key=lambda i: fv[i])
+            i_max = max(range(len(fv)), key=lambda i: fv[i])
+            comp["x_range"] = [xv[0], xv[-1]]
+            comp["y_min"] = yv[i_min]
+            comp["y_max"] = yv[i_max]
+            comp["y_mean"] = math.fsum(fv) / len(fv)
+            comp["y_min_x"] = xv[i_min]
+            comp["y_max_x"] = xv[i_max]
+            kept = comp.get("n_points")
+            if isinstance(kept, int) and kept != len(points):
+                comp["kept_points"] = len(points)
+            if len(points) > _TRACE_SAMPLE_CAP:
+                sx, sy = _downsample_points(xv, yv, _TRACE_SAMPLE_CAP)
+                comp["x"], comp["y"] = sx, sy
+                comp["sampled"] = True
+                comp["sample_points"] = len(sx)
+            else:
+                comp["x"], comp["y"] = list(xv), list(yv)
+        if entry.get("truncated") is True:
+            comp["truncated"] = True
+        if "columns" in entry:
+            comp["columns"] = _clip_val(entry["columns"], list_cap=_TRACE_LIST_CAP)
+        for k, v in entry.items():
+            # 未识别的键照样带出去（有界裁剪），但不覆盖上面算好的字段
+            if k in comp or k in ("x", "y", "n_points", "columns", "truncated"):
+                continue
+            comp[k] = _clip_val(v)
+        out[key] = comp
+    return out
+
+
+_DATASET_KEEP = ("block", "column", "columns", "n_rows", "stats", "sample_rows",
+                 "csv_path", "values_head", "error", "hint", "expr", "source",
+                 "note")
+
+
+def _compress_dataset_result(expressions: dict):
+    """``read_dataset`` 的 ``expressions`` → 每表达式保留统计量与样例行。
+
+    这些字段本身是**有界**的（stats 每列 4 个数、sample_rows 受 max_rows
+    控制），折叠掉只会让模型拿不到数；``error`` / ``hint`` 必须原样保留。
+    返回 None 表示形状不认识，交由通用规则兜底。
+    """
+    if not isinstance(expressions, dict):
+        return None
+    out = {}
+    for expr, entry in list(expressions.items())[:_TOOL_LIST_CAP]:
+        key = _clip_val(str(expr), str_cap=200)
+        if not isinstance(entry, dict):
+            out[key] = _clip_val(entry)
+            continue
+        comp = {}
+        for k in _DATASET_KEEP:
+            if k in entry:
+                comp[k] = _clip_val(entry[k])
+        for k, v in entry.items():
+            if k in comp:
+                continue
+            comp[k] = _clip_val(v)
+        out[key] = comp
+    return out
+
+
 def _abs_path(value) -> str:
     try:
         return os.path.abspath(str(value or ""))
@@ -232,9 +394,81 @@ def _summarize_tool_result(name: str, result) -> dict:
         elif isinstance(v, str):
             out[k] = _clip_val(v)
         else:
-            # 列表/字典且不在保留名单：大概率是大数组，只留键名提示
-            out[k] = f"（{type(v).__name__}，共 {len(v)} 项，已省略；需要时明确指定重新读取）"
+            # 读数类工具例外（2026-11-05）：traces / expressions 里装的就是
+            # 模型下结论要用的数值，折叠成一行提示等于整轮没读到数据 ——
+            # 改为保数值压缩（统计量齐全 + 点列有界抽样）。
+            compressed = None
+            if k == "traces":
+                compressed = _compress_trace_result(v)
+            elif k == "expressions":
+                compressed = _compress_dataset_result(v)
+            if compressed is not None:
+                out[k] = compressed
+            else:
+                # 其余列表/字典：大概率是大数组，只留键名提示
+                out[k] = f"（{type(v).__name__}，共 {len(v)} 项，已省略；需要时明确指定重新读取）"
     return out
+
+
+def _tool_result_notes(name: str, result, ok: bool) -> list:
+    """把工具结果里**用户该知道但折叠在 JSON 里**的结论摘成短句（面板用）。
+
+    背景（2026-11-05）：面板过去只 `_stop_tool_timer()`，工具结果一律丢弃 ——
+    用户看不到"这张图为什么排得乱"（layout_report.degradations）、
+    "为什么仿真前还有提醒"（sim_readiness.warnings）、"为什么标注悬空"
+    （annotation_issues），只能看到模型事后的一段解释。这些字段本来就在
+    工具返回体里，只是没有出口。
+
+    这里只做**措辞提取**，不改变任何判定：不新增严重级、不把警告说成错误、
+    不改动 result 本身。返回空列表即"这个工具没有需要额外说明的东西"。
+    """
+    if not isinstance(result, dict):
+        return []
+    notes = []
+
+    def _seq(value):
+        """工具端偶尔把 warnings 写成字符串/None，统一成可迭代的列表。"""
+        if isinstance(value, (list, tuple)):
+            return list(value)
+        return [] if value in (None, "", {}) else [value]
+
+    def _push(text):
+        s = str(text or "").strip()
+        if not s:
+            return
+        if len(s) > 240:
+            s = s[:240] + " …(截断)"
+        if s not in notes:
+            notes.append(s)
+
+    if not ok:
+        _push(f"失败：{result.get('error') or result.get('message') or '工具返回失败'}")
+
+    report = result.get("layout_report")
+    if isinstance(report, dict):
+        for item in _seq(report.get("degradations"))[:4]:
+            if isinstance(item, dict):
+                _push(f"布局降级 {item.get('code', '')}：{item.get('detail', '')}")
+            else:
+                _push(f"布局降级：{item}")
+        if report.get("fallback_reason"):
+            _push(f"走线规划回退：{report['fallback_reason']}")
+
+    for issue in _seq(result.get("annotation_issues"))[:3]:
+        _push("标注问题：" + (issue if isinstance(issue, str)
+                             else json.dumps(issue, ensure_ascii=False, default=str)))
+
+    readiness = result.get("sim_readiness")
+    if isinstance(readiness, dict):
+        for warn in _seq(readiness.get("warnings"))[:3]:
+            _push("仿真前提醒：" + (warn if isinstance(warn, str)
+                                    else json.dumps(warn, ensure_ascii=False, default=str)))
+
+    for warn in _seq(result.get("warnings"))[:3]:
+        _push("提醒：" + (warn if isinstance(warn, str)
+                          else json.dumps(warn, ensure_ascii=False, default=str)))
+
+    return notes
 
 SYSTEM_PROMPT = """\
 你是内嵌于 Keysight PathWave ADS 2027 的射频设计智能助手（ADS Agent）。
@@ -937,6 +1171,43 @@ def _compute_result_from_record(rec: dict, job_id: str) -> dict:
     return out
 
 
+# ---------------------------------------------------------------------------
+# 数据展示渲染器（2026-11-05）—— 契约 §9：所有 .dds 渲染都走
+# addon/ads_agent/dds_runner.run_display()，它在 ADS 自带 python.exe 里起
+# 子进程；后端只负责拼规格、收结果。dds_runner 顶层不 import keysight
+# （契约 §0 铁律 1），因此在后端进程里 import 它是安全的。
+# ---------------------------------------------------------------------------
+_DDS_RUNNER_MOD = None
+
+
+def _load_dds_runner():
+    """加载 ``addon/ads_agent/dds_runner.py``，进程内只加载一次。"""
+    global _DDS_RUNNER_MOD
+    if _DDS_RUNNER_MOD is not None:
+        return _DDS_RUNNER_MOD
+    try:
+        import dds_runner as module  # addon 目录已在 sys.path 上（测试/兼容）
+    except ImportError:
+        # 正常启动时 sys.path 只有 backend/，addon 不在上面：按文件路径加载，
+        # 不起包名，避免与 "ads_agent" 包的加载路径互相干扰。
+        import importlib.util
+
+        import paths
+
+        target = os.path.join(paths.app_root(), "addon", "ads_agent",
+                              "dds_runner.py")
+        if not os.path.isfile(target):
+            raise ImportError(f"渲染器模块缺失：{target}（安装包不完整）")
+        spec = importlib.util.spec_from_file_location(
+            "ads_agent_dds_runner", target)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"无法加载渲染器模块：{target}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    _DDS_RUNNER_MOD = module
+    return module
+
+
 class Turn:
     """One user turn: run the tool loop, yield events until done/error.
 
@@ -1481,8 +1752,14 @@ class Turn:
                 messages + [{"role": "user", "content": reason + "\n" + FINALIZE_HINT}])
             self._context_tools = None
             self._emit_context_usage(emit, messages, call_cfg, "request")
+            # 总结轮正文也要流式下发（2026-11-05）。过去 forward_content=False，
+            # 用户只看到一行"正在整理已有结果…"然后长时间没有任何变化——
+            # 而总结轮恰恰是最长的一次生成（几千字、可能十几秒）。现在增量
+            # 照常发 content_delta；随后的 assistant 事件仍带完整文本，面板按
+            # `_stream_entry` 就地替换，不会重复追加。总结失败时 content=""，
+            # 兜底文案走 assistant 事件，同样**替换**掉半截气泡，不留残句。
             on_reasoning, on_content = self._stream_context_callbacks(
-                emit, messages, call_cfg, forward_content=False)
+                emit, messages, call_cfg, forward_content=True)
             msg, usage = llm.chat_stream(
                 call_cfg, messages,
                 tools=None, on_reasoning=on_reasoning, on_content=on_content,
@@ -1516,13 +1793,19 @@ class Turn:
     def _run_tool_call(self, messages, tc, emit):
         name = tc.get("function", {}).get("name", "")
         raw_args = tc.get("function", {}).get("arguments") or "{}"
+        # 工具耗时：面板过去只有状态栏一个"已用 Ns"的实时计时，事件一过就没了，
+        # 回看时看不出慢在哪一步（2026-11-05）。这里用后端自己的时钟量一次，
+        # 随 tool_result 一起下发，面板只负责显示 —— 不信任界面线程的计时。
+        _t_tool0 = time.perf_counter()
 
         # 取消检查：已取消就不再派发任何工具。协议上 tool 消息必须回应
         # assistant 的 tool_call，所以补一条"未执行"的 tool 消息保持序列完整。
         if self.cancelled():
             emit({"type": "tool_result", "name": name, "ok": False,
                   "summary": json.dumps({"error": "已取消：用户停止了本轮，工具未执行。"},
-                                        ensure_ascii=False)})
+                                        ensure_ascii=False),
+                  "elapsed_ms": int((time.perf_counter() - _t_tool0) * 1000.0),
+                  "notes": ["已取消：用户停止了本轮，工具未执行。"]})
             messages.append({
                 "role": "tool", "tool_call_id": tc.get("id", ""),
                 "content": json.dumps({"error": "cancelled_by_user"},
@@ -1538,13 +1821,15 @@ class Turn:
             log.warning("工具 %s 的参数不是合法 JSON，已阻止执行: %s", name, e)
             summary = {"error": f"工具 {name} 的参数不是合法 JSON（{e}），已阻止执行；"
                                 "通常是模型响应被截断，请重试。"}
-            self._emit_tool_message(messages, tc, name, summary, emit, ok=False)
+            self._emit_tool_message(messages, tc, name, summary, emit, ok=False,
+                                    elapsed_ms=(time.perf_counter() - _t_tool0) * 1000.0)
             self.stats["calls"] += 1
             self.stats["failed"] += 1
             return
         if not isinstance(args, dict):
             summary = {"error": f"工具 {name} 的参数必须是 JSON 对象，已阻止执行。"}
-            self._emit_tool_message(messages, tc, name, summary, emit, ok=False)
+            self._emit_tool_message(messages, tc, name, summary, emit, ok=False,
+                                    elapsed_ms=(time.perf_counter() - _t_tool0) * 1000.0)
             self.stats["calls"] += 1
             self.stats["failed"] += 1
             return
@@ -1567,7 +1852,8 @@ class Turn:
                                "请补齐网表、提供可核验的映射证据，"
                                "或在新消息中明确改为与该附件无关的设计任务。",
                        "source_status": "INCOMPLETE_OR_MAPPING_BLOCKED"}
-            self._emit_tool_message(messages, tc, name, summary, emit, ok=False)
+            self._emit_tool_message(messages, tc, name, summary, emit, ok=False,
+                                    elapsed_ms=(time.perf_counter() - _t_tool0) * 1000.0)
             self.stats["calls"] += 1
             self.stats["failed"] += 1
             return
@@ -1708,7 +1994,14 @@ class Turn:
             summary = summary[:MAX_SUMMARY_CHARS] + " …(截断)"
         # 完整工具回显只进后台日志（logs/backend.log），面板折叠区留给思考内容
         log.debug("工具 %s 结果(ok=%s): %s", name, ok, summary[:4000])
-        emit({"type": "tool_result", "name": name, "ok": ok, "summary": summary})
+        event = {"type": "tool_result", "name": name, "ok": ok, "summary": summary,
+                 "elapsed_ms": int((time.perf_counter() - _t_tool0) * 1000.0)}
+        # 降级/警告这类"必须让用户看见"的结论单独带出来：面板只渲染 notes，
+        # 不解析 summary（summary 有 1200 字截断，且形状随工具而变）。
+        notes = _tool_result_notes(name, result, ok)
+        if notes:
+            event["notes"] = notes
+        emit(event)
 
         # 每轮汇总的计数（与 tools.describe_result 同一套判定）
         st = self.stats
@@ -1829,10 +2122,17 @@ class Turn:
             log.debug("仿真执行记录落盘失败（不影响仿真结果本身）: %s", exc)
             return ""
 
-    def _emit_tool_message(self, messages, tc, name, payload, emit, ok=False):
+    def _emit_tool_message(self, messages, tc, name, payload, emit, ok=False,
+                           elapsed_ms=None):
         """补一条 tool_result 事件与 tool 消息（用于"参数无效未执行"等场景）。"""
         text = json.dumps(payload, ensure_ascii=False)
-        emit({"type": "tool_result", "name": name, "ok": ok, "summary": text})
+        event = {"type": "tool_result", "name": name, "ok": ok, "summary": text}
+        if elapsed_ms is not None:
+            event["elapsed_ms"] = int(elapsed_ms)
+        notes = _tool_result_notes(name, payload, ok)
+        if notes:
+            event["notes"] = notes
+        emit(event)
         messages.append({
             "role": "tool", "tool_call_id": tc.get("id", ""),
             "content": text,
@@ -2052,7 +2352,96 @@ class Turn:
             return self._publish_design_result(args, emit)
         if name == "run_design_optimization":
             return self._run_design_optimization(args, emit)
+        if name == "build_data_display":
+            return self._build_data_display(args)
         return {"error": f"未知的本地工具: {name}"}
+
+    def _build_data_display(self, args: dict) -> dict:
+        """画画：拼 DisplaySpec → dds_runner.run_display()（契约 §1 / §2 / §12）。
+
+        渲染在 ADS 自带 python.exe 的子进程里完成，后端不做任何 ADS/GUI 调用，
+        所以不会压 ADS 主线程。参数不合格时在这里立刻返回中文 error，绝不白
+        跑一次子进程；其余交给渲染器自己校验（它返回 ok=false + reason）。
+        取消：把本轮的 cancel_event 传下去，用户可以中途停掉慢渲染。
+        """
+        dataset = args.get("dataset")
+        dataset = dataset.strip() if isinstance(dataset, str) else ""
+        if not dataset:
+            return {"error": "build_data_display 需要 dataset 参数：数据集文件"
+                             "（.ds）的绝对路径，用 read_dataset 返回的 path"}
+        if not os.path.isabs(dataset):
+            return {"error": f"dataset 必须是绝对路径，收到 {dataset!r}；请原样"
+                             "传 read_dataset 的 path 或 run_simulation 的 "
+                             "dataset_path"}
+        if not os.path.isfile(dataset):
+            return {"error": f"dataset 不存在：{dataset}；请先用 read_dataset "
+                             "确认数据集的真实路径"}
+
+        raw_plots = args.get("plots")
+        plots = list(raw_plots) if isinstance(raw_plots, (list, tuple)) else []
+        if not plots:
+            return {"error": "plots 至少要有一个图（1..8 项，每项 "
+                             "{kind, expressions[], title?, markers[]}）"}
+        if len(plots) > 8:
+            return {"error": f"plots 最多 8 个图，收到 {len(plots)} 个；"
+                             "多出来的请在同一个图里多写几条表达式"}
+        for index, plot in enumerate(plots):
+            if not isinstance(plot, dict):
+                return {"error": f"plots[{index}] 必须是对象"}
+            expressions = plot.get("expressions")
+            if isinstance(expressions, str):
+                expressions = [expressions]
+            if not isinstance(expressions, (list, tuple)) or not expressions:
+                return {"error": f"plots[{index}]（{plot.get('kind')}）的 "
+                                 "expressions 至少要有一条表达式"}
+            for expr in expressions:
+                if not isinstance(expr, str) or not expr.strip():
+                    return {"error": f"plots[{index}]（{plot.get('kind')}）的 "
+                                     "expressions 里存在空表达式"}
+
+        # 规格就是工具入参本身（形状按契约 §1 对齐），再把 dataset/plots 覆盖成
+        # 校验过的副本，避免改到模型传进来的原始 dict。version 固定为 1：即使
+        # 模型多塞了 version 也不允许它改规格版本。
+        spec = {"version": 1, **args}
+        spec["version"] = 1
+        spec["dataset"] = dataset
+        spec["plots"] = [dict(plot) for plot in plots]
+        for plot in spec["plots"]:
+            markers = plot.get("markers")
+            if isinstance(markers, (list, tuple)):
+                fixed = []
+                for marker in markers:
+                    if not isinstance(marker, dict) or "indep_value" not in marker:
+                        fixed.append(marker)  # 非对象原样交给渲染器报错
+                        continue
+                    # 工具 schema 用 indep_value 表达"marker 放到哪个自变量值"，
+                    # 渲染规格（§1）叫 at，normalize_spec 不认 indep_value ——
+                    # 这是唯一一次字段映射。
+                    converter = dict(marker)
+                    value = converter.pop("indep_value")
+                    if value is not None and converter.get("at") in (None, ""):
+                        converter["at"] = (value if isinstance(value, str)
+                                           else str(value))
+                    fixed.append(converter)
+                plot["markers"] = fixed
+
+        try:
+            runner = _load_dds_runner()
+            # TIMEOUTS["build_data_display"]=300 只对派发到 ADS 的工具生效，本地
+            # 工具没有自动套用，所以这里显式把预算传下去 —— 否则表里写着 300、
+            # 实际只有 runner 默认的 180 秒，出了事按配置是查不出来的。
+            budget = tools_mod.TIMEOUTS.get("build_data_display", 180)
+            result = runner.run_display(
+                spec, timeout_s=float(budget),
+                cancel_event=getattr(self, "cancel_event", None))
+        except Exception as exc:  # noqa: BLE001 — 本地工具不许中断整轮对话
+            log.exception("build_data_display 渲染失败：%s: %s",
+                          type(exc).__name__, exc)
+            return {"error": f"生成数据展示失败：{type(exc).__name__}: {exc}"}
+        if not isinstance(result, dict):
+            return {"error": "渲染器返回了意外的结果类型："
+                             f"{type(result).__name__}"}
+        return result
 
     def _fetch_dataset_traces(self, dataset_path: str, expressions: list) -> dict:
         return tools_mod.call(self.cfg, "read_traces", {

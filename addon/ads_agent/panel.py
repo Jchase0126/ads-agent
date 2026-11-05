@@ -1751,6 +1751,13 @@ class ActivityRow(QWidget):
         # 新条目显示思考内容；旧持久化条目（没有 reasoning 字段）回退到
         # 工具事件明细，保证升级后老会话还能展开看
         body = "\n\n".join(self.entry.get("reasoning") or self.entry.get("events") or [])
+        # 工具侧必须让用户看见的结论（布局降级、仿真前提醒、失败原因）由后端
+        # 随 tool_result.notes 下发（2026-11-05）。不写进 events —— 长回合里
+        # 工具流水会把折叠区刷成几十行 —— 但展开折叠行必须能查到这里。
+        notes = self.entry.get("tool_notes") or []
+        if notes:
+            tail = "\n\n".join("· " + str(n) for n in notes)
+            body = (body + "\n\n" + tail) if body else tail
         return body or "（该模型没有返回思考内容）"
 
     def refresh(self):
@@ -1766,6 +1773,15 @@ class ActivityRow(QWidget):
             bits.append(f"{len(legacy)} 项记录")
         if n_tools:
             bits.append(f"{n_tools} 次工具")
+        n_notes = len(self.entry.get("tool_notes") or [])
+        if n_notes:
+            # 有降级/失败提示时标题就要有存在感，否则用户不会想到去展开
+            bits.append(f"{n_notes} 条工具提示")
+        tool_ms = int(self.entry.get("tool_ms", 0) or 0)
+        if tool_ms >= 1000:
+            # 工具耗时过去只有状态栏的实时计时，事件一过就没了；"这张图为什么
+            # 建了两分钟"只能靠这个数字回答（2026-11-05）
+            bits.append(f"工具耗时 {tool_ms / 1000.0:.1f} 秒")
         arrow = "⌄" if self.toggle.isChecked() else "›"
         self._summary_text = "思考 · " + " · ".join(bits) + f"  {arrow}"
         self.toggle.setText(self._summary_text)
@@ -2162,6 +2178,11 @@ class AgentPanelWidget(QWidget):
         self.theme_btn = self._round_tool_button("🌙", "深色 / 浅色主题")
         self.theme_btn.clicked.connect(self._toggle_theme)
         top.addWidget(self.theme_btn)
+        # 数据展示窗口生成入口（2026-11-05，P2）：选 .ds → 推荐 → 生成 .dds。
+        # 懒加载 dds_dialog：新可选功能出问题也不拖累面板启动。
+        self.dds_btn = self._round_tool_button("📊", "生成数据展示窗口 (.dds)")
+        self.dds_btn.clicked.connect(self._open_dds_dialog)
+        top.addWidget(self.dds_btn)
         self.settings_btn = self._round_tool_button("", "打开模型设置和通用设置", checkable=True)
         self.settings_btn.setFixedWidth(U.px(92))
         self.settings_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -3298,6 +3319,12 @@ class AgentPanelWidget(QWidget):
             self.sidebar.setMaximumWidth(w)
         self.logo.setVisible(w >= U.px(440))
         self.subtitle.setVisible(w >= U.px(400))
+        # 📊 数据展示键同理：330~400px 的紧凑顶栏连「设置」都刚好贴边（
+        # test_header_settings_label_and_actions_fit_narrow_panel 锁的就是这个），
+        # 多一个常驻键必然把右侧动作挤出面板 —— 窄宽下隐藏，440 起（与 logo
+        # 同档）才出现。功能本体在菜单/结果页仍有入口，不因窄面板丢失。
+        if getattr(self, "dds_btn", None) is not None:
+            self.dds_btn.setVisible(w >= U.px(440))
         # 品牌标题（ADS Agent）**任何宽度都显示**（2026-11-04 用户反馈：红框处要能看到
         # ADS Agent 黑字）；它已改为 min 宽 0 + 省略号的可伸缩项，窄面板下显示 ADS Age…
         # 而不是消失，也绝不挤压右侧的更新键/设置键。
@@ -3711,6 +3738,25 @@ class AgentPanelWidget(QWidget):
     # ---------------------------------------------------------------- theme
     def _pal(self) -> dict:
         return PALETTES["dark" if self.dark else "light"]
+
+    def _open_dds_dialog(self):
+        """数据展示窗口生成（2026-11-05）：对话框把耗时的渲染交给后台线程，
+        这里只负责把后端地址/鉴权注入进去（dds_dialog 刻意不 import panel，
+        避免面板 ↔ 对话框互相 import）。"""
+        import dds_dialog
+
+        def _post_json(path, payload, timeout):
+            req = urllib.request.Request(
+                _backend_base() + path,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json", **_auth_header()},
+                method="POST",
+            )
+            with _LOOPBACK.open(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        dlg = dds_dialog.DdsDialog(self, post_json=_post_json)
+        dlg.exec()
 
     def _toggle_theme(self):
         self.dark = not self.dark
@@ -6687,8 +6733,10 @@ class AgentPanelWidget(QWidget):
     def _ensure_activity(self, project: str | None):
         """确保当前轮的「思考」折叠行存在，返回它；项目已被删除时返回 None。
 
-        折叠行现在只放模型的思考内容（reasoning）；工具调用只累计次数，
-        完整的参数与回显写进后台 logs/backend.log，不再刷给用户。
+        折叠行现在只放模型的思考内容（reasoning）；工具调用只累计次数、累计
+        耗时，并把后端下发的 tool_result.notes（布局降级、仿真前提醒、失败
+        原因）收进 tool_notes 供展开查看；完整的参数与回显仍只写后台
+        logs/backend.log，不刷给用户。
         """
         target = project or self.projects_data.get("active")
         proj = self._project(target)
@@ -6702,7 +6750,7 @@ class AgentPanelWidget(QWidget):
                 return None
             entry = entries[-1]
             entry.update(events=[], reasoning=[], tools=0, elapsed=0,
-                         complete=False, expanded=False)
+                         complete=False, expanded=False, tool_notes=[], tool_ms=0)
             self._activity_entry = entry
             self._activity_t0 = time.perf_counter()
         return entry
@@ -6950,6 +6998,37 @@ class AgentPanelWidget(QWidget):
             self._append_content_delta(ev.get("text", ""), project)
         elif t == "tool_result":
             self._stop_tool_timer()
+            # 工具的结论过去在这里被整个丢掉：用户只知道"某个工具跑过"，
+            # 看不到失败原因、布局降级、仿真前提醒，也看不到每步耗时。后端现在
+            # 把这些作为 notes / elapsed_ms 单独下发（2026-11-05），收进折叠行。
+            # 数据层记账不看前景（切到别的项目也要记住），但只有前景才重绘。
+            entry = self._activity_entry
+            proj = self._project(project or self.projects_data.get("active"))
+            notes = [str(n).strip() for n in (ev.get("notes") or []) if str(n).strip()]
+            try:
+                ms = int(ev.get("elapsed_ms") or 0)
+            except (TypeError, ValueError):
+                ms = 0
+            if notes and self._activity_entry is None:
+                # 有些失败根本没有 tool_call 前导事件：后端拦截"参数不是合法
+                # JSON / 不是对象 / SPICE 导入不完整"时只补 tool_result（工具
+                # 从未执行）。这恰恰是最该让用户看见的一类，不能因为折叠行还
+                # 没建就丢掉 —— 按需建一个本轮折叠行接住它。
+                entry = self._ensure_activity(project)
+            if entry is not None and proj is not None and entry in proj.get("entries", []):
+                if ms > 0:
+                    entry["tool_ms"] = int(entry.get("tool_ms", 0) or 0) + ms
+                bucket = entry.setdefault("tool_notes", [])
+                added = 0
+                for text in notes:
+                    if text in bucket:
+                        continue
+                    if len(bucket) >= 20:
+                        break
+                    bucket.append(text)
+                    added += 1
+                if ms > 0 or added:
+                    self._refresh_activity(entry, project)
         elif t == "notice":
             # 提示类（预算将尽 / 已达上限等）：中性色卡片，不是错误
             self._add_entry("hint", "ℹ️ " + ev.get("text", ""), project)
