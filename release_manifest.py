@@ -82,6 +82,15 @@ ADDON_FILES = [
     "authbridge.py",     # 按文件路径加载共享令牌模块
     "backend_launcher.py",  # 拉起并监护后端进程
     "capability.py",     # 运行时能力检测 + 工具门禁（只读探测，三态）
+    # DDS 数据展示生成（2026-11-05）：纯逻辑/渲染器 + 子进程 runner + 模板注册表
+    # + 版式推荐。四者缺一不可 —— runner 找不到渲染器脚本就退化成"未找到 ADS
+    # 安装"，弹窗拿不到注册表就无法按数据形状推荐版式，没有 suggest 就只能让
+    # 用户从零手填表达式。
+    "dds_display.py",    # 展示规格规范化 + DDS 渲染 + 逐曲线复核（顶层无 keysight 依赖）
+    "dds_runner.py",     # ADS 安装探测 + 独立 python.exe 子进程渲染协议
+    "dds_templates.json",  # 79 个 ADS 原生 .ddt 的形状与可用性注册表（生成物）
+    "dds_suggest.py",    # 变量分类 / 候选表达式 / 模板选型：把"数据里有什么"变成"能画什么"
+    "dds_dialog.py",     # 面板「数据展示」按钮的对话框：选 .ds → 推荐 → 生成 .dds
     "feedbackbridge.py", # 按文件路径加载后端 feedback，写面板心跳（卡死检测信号）
     "geometry_policy.py",  # 几何判定原语：ads_ops 顶层 import，规划/写入/复核共用
     "mdplain.py",        # 面板用的极简 Markdown

@@ -439,6 +439,81 @@ def start_feedback_watch() -> bool:
     return True
 
 
+# ---------------------------------------------------------------------------
+# DDS 数据展示（2026-11-05，契约 §9-§11）：/dds/suggest 与 /dds/render 都只
+# 调 addon/ads_agent 里的纯逻辑 + dds_runner（独立子进程渲染），不碰
+# toolserver / ADS 主线程。渲染可能要几十秒：ThreadingHTTPServer 每请求一线
+# 程，阻塞式实现即可（与 /datasheets/parse 同级）。
+# ---------------------------------------------------------------------------
+_DDS_SUGGEST_MOD = None
+
+
+def _load_dds_suggest():
+    """加载 ``addon/ads_agent/dds_suggest.py``，进程内只加载一次。"""
+    global _DDS_SUGGEST_MOD
+    if _DDS_SUGGEST_MOD is not None:
+        return _DDS_SUGGEST_MOD
+    try:
+        import dds_suggest as module  # addon 目录已在 sys.path 上（测试/兼容）
+    except ImportError:
+        # 正常启动时 sys.path 只有 backend/。dds_suggest 顶层会
+        # `import dds_display`，所以先把 dds_display 以它的本名装进
+        # sys.modules，再按文件路径加载 dds_suggest —— 否则 ModuleNotFoundError。
+        import importlib.util
+
+        import paths
+
+        base = os.path.join(paths.app_root(), "addon", "ads_agent")
+        if "dds_display" not in sys.modules:
+            display_path = os.path.join(base, "dds_display.py")
+            if not os.path.isfile(display_path):
+                raise ImportError(f"渲染器模块缺失：{display_path}（安装包不完整）")
+            display_spec = importlib.util.spec_from_file_location(
+                "dds_display", display_path)
+            display_mod = importlib.util.module_from_spec(display_spec)
+            sys.modules["dds_display"] = display_mod
+            display_spec.loader.exec_module(display_mod)
+        target = os.path.join(base, "dds_suggest.py")
+        if not os.path.isfile(target):
+            raise ImportError(f"推荐模块缺失：{target}（安装包不完整）")
+        spec = importlib.util.spec_from_file_location("ads_agent_dds_suggest", target)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"无法加载推荐模块：{target}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    _DDS_SUGGEST_MOD = module
+    return module
+
+
+def _handle_dds_suggest(body):
+    """{dataset} -> 变量枚举 + 版式推荐。"""
+    dataset = str(body.get("dataset") or "").strip()
+    if not dataset:
+        return {"error": "缺少 dataset（数据集 .ds 的绝对路径）"}, 400
+    if not os.path.isabs(dataset):
+        return {"error": "dataset 必须是绝对路径"}, 400
+    if not os.path.isfile(dataset):
+        return {"error": f"数据集不存在：{dataset}"}, 400
+    runner = agent._load_dds_runner()
+    vars_result = runner.list_variables(dataset, timeout_s=60.0)
+    if not vars_result.get("ok"):
+        return {"error": vars_result.get("reason") or "变量枚举失败",
+                "detail": vars_result}, 502
+    suggest = _load_dds_suggest()
+    suggestion = suggest.suggest_spec(dataset, vars_result.get("variables") or [])
+    return {"ok": True, "variables": vars_result, "suggestion": suggestion}, 200
+
+
+def _handle_dds_render(body):
+    """{spec} -> 独立子进程渲染 .dds。"""
+    spec = body.get("spec")
+    if not isinstance(spec, dict) or not spec:
+        return {"error": "缺少 spec（数据展示规格对象）"}, 400
+    runner = agent._load_dds_runner()
+    result = runner.run_display(spec, timeout_s=float(body.get("timeout_s") or 300.0))
+    return result, 200 if result.get("ok") else 422
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -1559,6 +1634,30 @@ class Handler(BaseHTTPRequestHandler):
 
         if self.path.startswith("/models/"):
             self._handle_models("POST", self.path)
+            return
+
+        if self.path == "/dds/suggest":
+            body = self._read_json(limit=64_000)
+            if body is None:
+                return
+            try:
+                payload, code = _handle_dds_suggest(body)
+            except Exception as e:  # noqa: BLE001 — 模块缺失/探测失败都转 5xx
+                log.exception("dds suggest 失败")
+                payload, code = {"error": f"{type(e).__name__}: {e}"}, 500
+            self._send_json(payload, code)
+            return
+
+        if self.path == "/dds/render":
+            body = self._read_json(limit=512_000)
+            if body is None:
+                return
+            try:
+                payload, code = _handle_dds_render(body)
+            except Exception as e:  # noqa: BLE001 — 同上
+                log.exception("dds render 失败")
+                payload, code = {"error": f"{type(e).__name__}: {e}"}, 500
+            self._send_json(payload, code)
             return
 
         if self.path != "/chat":

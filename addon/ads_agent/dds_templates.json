@@ -1,0 +1,3755 @@
+{
+  "generated_at": "2026-11-05T17:47:15+08:00",
+  "ads_build": "650",
+  "python": "3.14",
+  "datasets": [
+    "D:\\Antenna\\ADS Agent\\output\\datasheet\\SMMBFJ310L\\ADS_model_wrk\\ads_agent_sim\\CG_from_S_ee4a6118_20261013_111414\\CG_from_S_ee4a6118.ds"
+  ],
+  "template_dir": "E:\\ADS\\Programfile\\ADS2027\\circuit\\templates",
+  "templates": {
+    "BJT_curve_tracer.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "IC.i"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "m1*indep(m1)"
+          ]
+        }
+      ],
+      "decorations": 7,
+      "traces": 2,
+      "valid": 0,
+      "invalid": 2,
+      "notes": "2/2 条曲线在给定数据集上不可解析：IC.i(RuntimeError: The expression is invalid and does not have a variable.), m1*indep(m1)(RuntimeError: The expression is invalid and does not have a variable.)",
+      "error": ""
+    },
+    "Circles_Ga_NF.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "smith",
+          "traces": [
+            "GAcircles",
+            "Noise_circles"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Sopt[FreqCGN]"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "NFmin",
+            "nf(2)"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "Sopt[FreqCGN]",
+            "Sopt"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "Noise_circles"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "GAcircles"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "NFmin[FreqCGN]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "MaxGain"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "zopt(Sopt[FreqCGN],50)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "vs([0::sweep_size(freq)-1],freq)"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "stab_fact(S[FreqCGN])"
+          ]
+        }
+      ],
+      "decorations": 24,
+      "traces": 14,
+      "valid": 5,
+      "invalid": 9,
+      "notes": "9/14 条曲线在给定数据集上不可解析：Noise_circles(RuntimeError: The expression is invalid and does not have a variable.), Sopt[FreqCGN](RuntimeError: The expression is invalid and does not have a variable.), NFmin(RuntimeError: The expression is invalid...",
+      "error": ""
+    },
+    "Circles_Ga_Stab.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "smith",
+          "traces": [
+            "GAcircles",
+            "SourceStabCircle"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "MaxGain"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "vs([0::sweep_size(SP.freq)-1],SP.freq)"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "stab_fact(S[FreqCGS])"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "s_stab_region(S[FreqCGS])"
+          ]
+        }
+      ],
+      "decorations": 14,
+      "traces": 6,
+      "valid": 6,
+      "invalid": 0,
+      "notes": "",
+      "error": ""
+    },
+    "Circles_Stability.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "smith",
+          "traces": [
+            "Source_stabcir[m1,::]",
+            "Load_stabcir[m1,::]"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "vs([0::sweep_size(SP.freq)-1],SP.freq)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "mu_source",
+            "mu_load"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "SP.freq[m1]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "stab_fact(S[m1])"
+          ]
+        }
+      ],
+      "decorations": 11,
+      "traces": 7,
+      "valid": 7,
+      "invalid": 0,
+      "notes": "",
+      "error": ""
+    },
+    "ConvPulseRespT.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "TDR",
+            "IdealSource"
+          ]
+        },
+        {
+          "kind": "stacked",
+          "traces": [
+            "Rcv1",
+            "Rcv2",
+            "Rcv3",
+            "Rcv4",
+            "Rcv5"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Rcv5",
+            "IdealSource"
+          ]
+        }
+      ],
+      "decorations": 5,
+      "traces": 9,
+      "valid": 0,
+      "invalid": 9,
+      "notes": "9/9 条曲线在给定数据集上不可解析：TDR(RuntimeError: The expression is invalid and does not have a variable.), IdealSource(RuntimeError: The expression is invalid and does not have a variable.), Rcv1(RuntimeError: The expression is invalid and does not ...",
+      "error": ""
+    },
+    "ConvStepRespT.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "TDR",
+            "IdealSource"
+          ]
+        },
+        {
+          "kind": "stacked",
+          "traces": [
+            "Rcv1",
+            "Rcv2",
+            "Rcv3",
+            "Rcv4",
+            "Rcv5"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Rcv5",
+            "IdealSource"
+          ]
+        }
+      ],
+      "decorations": 5,
+      "traces": 9,
+      "valid": 0,
+      "invalid": 9,
+      "notes": "9/9 条曲线在给定数据集上不可解析：TDR(RuntimeError: The expression is invalid and does not have a variable.), IdealSource(RuntimeError: The expression is invalid and does not have a variable.), Rcv1(RuntimeError: The expression is invalid and does not ...",
+      "error": ""
+    },
+    "DC_BJT_T.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(IC.i, VCE)"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "m1*indep(m1)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(DC_power, VCE)"
+          ]
+        }
+      ],
+      "decorations": 6,
+      "traces": 3,
+      "valid": 0,
+      "invalid": 3,
+      "notes": "3/3 条曲线在给定数据集上不可解析：plot_vs(IC.i, VCE)(RuntimeError: The expression is invalid and does not have a variable.), m1*indep(m1)(RuntimeError: The expression is invalid and does not have a variable.), plot_vs(DC_power, VCE)(RuntimeError: The e...",
+      "error": ""
+    },
+    "DC_FET_T.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "vs(IDS.i,VDS)"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "m1*indep(m1)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(DC_power, VDS)"
+          ]
+        }
+      ],
+      "decorations": 6,
+      "traces": 3,
+      "valid": 0,
+      "invalid": 3,
+      "notes": "3/3 条曲线在给定数据集上不可解析：vs(IDS.i,VDS)(RuntimeError: The expression is invalid and does not have a variable.), m1*indep(m1)(RuntimeError: The expression is invalid and does not have a variable.), plot_vs(DC_power, VDS)(RuntimeError: The expres...",
+      "error": ""
+    },
+    "FET_curve_tracer.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "IDS.i"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "m1*indep(m1)"
+          ]
+        }
+      ],
+      "decorations": 7,
+      "traces": 2,
+      "valid": 0,
+      "invalid": 2,
+      "notes": "2/2 条曲线在给定数据集上不可解析：IDS.i(RuntimeError: The expression is invalid and does not have a variable.), m1*indep(m1)(RuntimeError: The expression is invalid and does not have a variable.)",
+      "error": ""
+    },
+    "GS_AC.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(Vout)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "phase(Vout)"
+          ]
+        }
+      ],
+      "decorations": 2,
+      "traces": 2,
+      "valid": 0,
+      "invalid": 2,
+      "notes": "2/2 条曲线在给定数据集上不可解析：dB(Vout)(RuntimeError: The expression is invalid and does not have a variable.), phase(Vout)(RuntimeError: The expression is invalid and does not have a variable.)",
+      "error": ""
+    },
+    "GS_Amp_EnvNoise.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "dBm(fs(VoutFund,,,,,\"Kaiser\"))"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "PspecOut"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "NoisePower_dBm"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "10*log(SignalPowerOutW)+30"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "PspecIn"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "NoisePowerInW",
+            "NoisePowerOutW"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "SignalPowerInW",
+            "SignalPowerOutW"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "10*log(SignalPowerInW)+30"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Sig_to_Noise_In",
+            "Sig_to_Noise_Out"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "10*log(NoisePowerInW)+30"
+          ]
+        }
+      ],
+      "decorations": 2,
+      "traces": 13,
+      "valid": 0,
+      "invalid": 13,
+      "notes": "13/13 条曲线在给定数据集上不可解析：dBm(fs(VoutFund,,,,,\"Kaiser\"))(RuntimeError: The expression is invalid and does not have a variable.), PspecOut(RuntimeError: The expression is invalid and does not have a variable.), NoisePower_dBm(RuntimeError: The...",
+      "error": ""
+    },
+    "GS_Amp_NoiseFigure.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "te(2)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "nf(2)"
+          ]
+        }
+      ],
+      "decorations": 2,
+      "traces": 2,
+      "valid": 0,
+      "invalid": 2,
+      "notes": "2/2 条曲线在给定数据集上不可解析：te(2)(RuntimeError: The expression is invalid and does not have a variable.), nf(2)(RuntimeError: The expression is invalid and does not have a variable.)",
+      "error": ""
+    },
+    "GS_Budget_NF.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "list",
+          "traces": [
+            "Meas_Name",
+            "BPF1",
+            "BPF2"
+          ]
+        },
+        {
+          "kind": "stacked",
+          "traces": [
+            "Cmp_NF_dB",
+            "Cmp_S21_dB",
+            "Cmp_OutTOI_dBm"
+          ]
+        },
+        {
+          "kind": "stacked",
+          "traces": [
+            "NF_RefIn_dB",
+            "NF_RefIn_NoImage_dB",
+            "NF_RefOut_NoImage_dB"
+          ]
+        },
+        {
+          "kind": "stacked",
+          "traces": [
+            "OutPwr_dBm",
+            "OutPGain_dB",
+            "OutPGainChange_dB"
+          ]
+        }
+      ],
+      "decorations": 4,
+      "traces": 12,
+      "valid": 0,
+      "invalid": 12,
+      "notes": "12/12 条曲线在给定数据集上不可解析：Meas_Name(RuntimeError: The expression is invalid and does not have a variable.), BPF1(RuntimeError: The expression is invalid and does not have a variable.), BPF2(RuntimeError: The expression is invalid and does not...",
+      "error": ""
+    },
+    "GS_Budget_P1dB.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "list",
+          "traces": [
+            "Meas_Name",
+            "BPF1",
+            "BPF2"
+          ]
+        },
+        {
+          "kind": "stacked",
+          "traces": [
+            "Cmp_NF_dB",
+            "Cmp_S21_dB",
+            "Cmp_OutSOI_dBm"
+          ]
+        },
+        {
+          "kind": "stacked",
+          "traces": [
+            "Cmp_OutTOI_dBm",
+            "Cmp_OutP1dB_dBm",
+            "OutPGain_dB"
+          ]
+        },
+        {
+          "kind": "stacked",
+          "traces": [
+            "OutPwr_dBm",
+            "OutPGainChange_dB",
+            "OutP1dB_dBm"
+          ]
+        },
+        {
+          "kind": "stacked",
+          "traces": [
+            "OutNPwrResBW_dBm",
+            "OutCDR_ResBW_dB"
+          ]
+        }
+      ],
+      "decorations": 4,
+      "traces": 14,
+      "valid": 0,
+      "invalid": 14,
+      "notes": "14/14 条曲线在给定数据集上不可解析：Meas_Name(RuntimeError: The expression is invalid and does not have a variable.), BPF1(RuntimeError: The expression is invalid and does not have a variable.), BPF2(RuntimeError: The expression is invalid and does not...",
+      "error": ""
+    },
+    "GS_DC.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "Vout"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Vout/VDC"
+          ]
+        }
+      ],
+      "decorations": 2,
+      "traces": 2,
+      "valid": 0,
+      "invalid": 2,
+      "notes": "2/2 条曲线在给定数据集上不可解析：Vout(RuntimeError: The expression is invalid and does not have a variable.), Vout/VDC(RuntimeError: The expression is invalid and does not have a variable.)",
+      "error": ""
+    },
+    "GS_Device_FET_LP.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "list",
+          "traces": [
+            "Z0[0,0]"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "PAE_contours_p",
+            "Pdel_contours_p"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "PAEmax"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Pdelmax"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "ThirdOrdIMD_contours_p",
+            "FifthOrdIMD_contours_p"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "ThirdOrdIMDmin"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "FifthOrdIMDmin"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "ThirdOrdIMD_contours",
+            "FifthOrdIMD_contours"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "PAE_contours",
+            "Pdel_contours"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "Pdel_contours_scaled",
+            "PAE_contours_scaled"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "surface_samples"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "FifthOrdIMD_contours_scaled",
+            "ThirdOrdIMD_contours_scaled"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "PAE[imag_index,real_index]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Z_at_m3"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Pdel_dBm[imag_index,real_index]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "ThirdOrdIMD[imag_index,real_index]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "FifthOrdIMD[imag_index,real_index]"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Spectrum_zoomed"
+          ]
+        }
+      ],
+      "decorations": 37,
+      "traces": 24,
+      "valid": 0,
+      "invalid": 24,
+      "notes": "24/24 条曲线在给定数据集上不可解析：Z0[0,0](RuntimeError: The expression is invalid and does not have a variable.), PAE_contours_p(RuntimeError: The expression is invalid and does not have a variable.), Pdel_contours_p(RuntimeError: The expression is i...",
+      "error": ""
+    },
+    "GS_Div_Pulse_TAHB.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "mag(HB.Qout[1]-HB.Q_Bar_out[1])"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "ts(HB.CLK[m1,::])",
+            "ts(HB.CLK_bar[m1,::])"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "ts(HB.Qout[m1,::])",
+            "ts(HB.Q_Bar_out[m1,::])"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "ts(HB.Qout)-ts(HB.Q_Bar_out)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "pnmx[0]",
+            "anmx[0]"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "vs([0::sweep_size(HB.ClockFreq)-1], HB.ClockFreq)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "ts(HB.Qout[m1,::]-HB.Q_Bar_out[m1,::])"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(Spectrum_in, freq[m1,::])",
+            "plot_vs(Spectrum_out, freq[m1,::])"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Power_Dissipation"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "NFreq[0]"
+          ]
+        }
+      ],
+      "decorations": 11,
+      "traces": 14,
+      "valid": 0,
+      "invalid": 14,
+      "notes": "14/14 条曲线在给定数据集上不可解析：mag(HB.Qout[1]-HB.Q_Bar_out[1])(RuntimeError: The expression is invalid and does not have a variable.), ts(HB.CLK[m1,::])(RuntimeError: The expression is invalid and does not have a variable.), ts(HB.CLK_bar[m1,::])(...",
+      "error": ""
+    },
+    "GS_Div_Sine_TAHB.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "mag(HB.Qout[1]-HB.Q_Bar_out[1])"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "ts(HB.Qout)-ts(HB.Q_Bar_out)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "pnmx[0]",
+            "anmx[0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Power_Dissipation"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "NFreq[0]"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "ts(HB.CLK[m1,::])",
+            "ts(HB.CLK_bar[m1,::])"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "ts(HB.Qout[m1,::])",
+            "ts(HB.Q_Bar_out[m1,::])"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "vs([0::sweep_size(HB.ClockFreq)-1], HB.ClockFreq)"
+          ]
+        }
+      ],
+      "decorations": 8,
+      "traces": 11,
+      "valid": 0,
+      "invalid": 11,
+      "notes": "11/11 条曲线在给定数据集上不可解析：mag(HB.Qout[1]-HB.Q_Bar_out[1])(RuntimeError: The expression is invalid and does not have a variable.), ts(HB.Qout)-ts(HB.Q_Bar_out)(RuntimeError: The expression is invalid and does not have a variable.), pnmx[0](Run...",
+      "error": ""
+    },
+    "GS_Mix_DI_CG.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "MIXD2_PIF_DwnConv_dBm",
+            "MIXD2_Pideal_IF_Down"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "interp(MIXD2_ConvGainDown,,,0.05)"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "m1[0]-MIXD2_ConvGainDown[0]",
+            "indep(m1)"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "HB.P_LO[0,0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "MIXD2_V_RF",
+            "MIXD2_ConvGainDown",
+            "MIXD2_PIF_DwnConv_dBm",
+            "MIXD2_Gain_Comp_Down"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "vs(MIXD2_ConvGainDown,MIXD2_PIF_DwnConv_dBm)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "MIXD2_IF_spectrum"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "vs([0::sweep_size(HB.P_RF)-1],HB.P_RF)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "interp(MIXD2_ConvGainUp,,,0.05)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "vs(MIXD2_ConvGainUp,MIXD2_PIF_UpConv_dBm)"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "MIXD2_V_RF",
+            "MIXD2_ConvGainUp",
+            "MIXD2_PIF_UpConv_dBm",
+            "MIXD2_Gain_Comp_Up"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "m2[0]-MIXD2_ConvGainUp[0]",
+            "indep(m2)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "MIXD2_PIF_UpConv_dBm",
+            "MIXD2_Pideal_IF_Up"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "mag(HB.LOfreq[0,0]-HB.RFfreq[0,0])"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "HB.LOfreq[0,0]+HB.RFfreq[0,0]"
+          ]
+        }
+      ],
+      "decorations": 31,
+      "traces": 25,
+      "valid": 0,
+      "invalid": 25,
+      "notes": "25/25 条曲线在给定数据集上不可解析：MIXD2_PIF_DwnConv_dBm(RuntimeError: The expression is invalid and does not have a variable.), MIXD2_Pideal_IF_Down(RuntimeError: The expression is invalid and does not have a variable.), interp(MIXD2_ConvGainDown,,,0...",
+      "error": ""
+    },
+    "GS_Mix_DI_SSBNF.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "list",
+          "traces": [
+            "Vload.NC.name",
+            "Vload.NC.vnc"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "ConvGain"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "nf(2)"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "HB.Zsrc[0]",
+            "HB.Zload[0]",
+            "HB.P_LO[0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "HB.RFfreq[0]",
+            "HB.LOfreq[0]"
+          ]
+        }
+      ],
+      "decorations": 11,
+      "traces": 9,
+      "valid": 0,
+      "invalid": 9,
+      "notes": "9/9 条曲线在给定数据集上不可解析：Vload.NC.name(RuntimeError: The expression is invalid and does not have a variable.), Vload.NC.vnc(RuntimeError: The expression is invalid and does not have a variable.), ConvGain(RuntimeError: The expression is invali...",
+      "error": ""
+    },
+    "GS_Mix_DI_Spect.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "MIXD1_IF_spectrum"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "MIXD1_ConvGain_Dwn",
+            "mix(HB.Vload,MIXD1_hilow)"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "HB.Zload[0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "MIXD1_ConvGain_Up",
+            "mix(HB.Vload,{1,1})"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "mix(HB.P_RF,{0,1})",
+            "mix(HB.VRFin,{0,1})"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "mix(HB.P_LO,{1,0})",
+            "mix(HB.VLOin,{1,0})"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "MIXD1_RF_spectrum"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "MIXD1_P_LO2IF"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "MIXD1_P_LO2RF"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "MIXD1_P_RF2IF"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "MIXD1_Z_IF_UpConv",
+            "MIXD1_Rho_IF_UpConv",
+            "MIXD1_VSWR_IF_UpConv"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "MIXD1_Z_IF_DownConv",
+            "MIXD1_Rho_IF_DownConv",
+            "MIXD1_VSWR_IF_DownConv"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "MIXD1_Zin_LOport",
+            "MIXD1_Rho_LO",
+            "MIXD1_VSWR_LO"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "MIXD1_Zin_RFport",
+            "MIXD1_Rho_RF",
+            "MIXD1_VSWR_RF"
+          ]
+        }
+      ],
+      "decorations": 43,
+      "traces": 26,
+      "valid": 0,
+      "invalid": 26,
+      "notes": "26/26 条曲线在给定数据集上不可解析：MIXD1_IF_spectrum(RuntimeError: The expression is invalid and does not have a variable.), MIXD1_ConvGain_Dwn(RuntimeError: The expression is invalid and does not have a variable.), mix(HB.Vload,MIXD1_hilow)(RuntimeEr...",
+      "error": ""
+    },
+    "GS_Mix_SE_CG_FRFswp.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "Mix3_Up_ConvGain",
+            "Mix3_Down_ConvGain"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Mix3_LO2IF",
+            "Mix3_LO2RF",
+            "Mix3_RF2IF"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "HB.Zload[0,0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "HB.P_LO[0,0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix3_IFfreq_down",
+            "Mix3_IFfreq_up",
+            "HB.LOfreq[0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix3_Zin_RFport",
+            "Mix3_Rho_RF",
+            "Mix3_VSWR_RF"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "Mix3_Rho_RF",
+            "Mix3_Rho_IF_DownConv[::,0]",
+            "Mix3_Rho_IF_UpConv",
+            "Mix3_Rho_LO"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "HB.LOfreq[0]",
+            "Mix3_Zin_LOport",
+            "Mix3_Rho_LO",
+            "Mix3_VSWR_LO"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix3_IFfreq_down",
+            "Mix3_Z_IF_DownConv[::,0]",
+            "Mix3_Rho_IF_DownConv[::,0]",
+            "Mix3_VSWR_IF_DownConv[::,0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix3_IFfreq_up",
+            "Mix3_Z_IF_UpConv",
+            "Mix3_Rho_IF_UpConv",
+            "Mix3_VSWR_IF_UpConv"
+          ]
+        }
+      ],
+      "decorations": 35,
+      "traces": 29,
+      "valid": 0,
+      "invalid": 29,
+      "notes": "29/29 条曲线在给定数据集上不可解析：Mix3_Up_ConvGain(RuntimeError: The expression is invalid and does not have a variable.), Mix3_Down_ConvGain(RuntimeError: The expression is invalid and does not have a variable.), Mix3_LO2IF(RuntimeError: The express...",
+      "error": ""
+    },
+    "GS_Mix_SE_CG_LOswp.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(Mix2_Down_ConvGain, HB.P_LO)",
+            "plot_vs(Mix2_Up_ConvGain, HB.P_LO)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(Mix2_LO2IF, HB.P_LO)",
+            "plot_vs(Mix2_LO2RF, HB.P_LO)",
+            "plot_vs(Mix2_RF2IF, HB.P_LO)"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "HB.Zload[0,0]"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Mix2_IF_spectrum"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "HB.P_LO[m01]"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "vs([0::sweep_size(HB.P_LO)-1],HB.P_LO)"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix2_LO_voltage"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix2_Z_IF_UpConv",
+            "Mix2_Rho_IF_UpConv",
+            "Mix2_VSWR_IF_UpConv"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix2_Z_IF_DownConv",
+            "Mix2_Rho_IF_DownConv",
+            "Mix2_VSWR_IF_DownConv"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix2_Zin_LOport",
+            "Mix2_Rho_LO",
+            "Mix2_VSWR_LO"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix2_Zin_RFport",
+            "Mix2_Rho_RF",
+            "Mix2_VSWR_RF"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "Mix2_Rho_RF",
+            "Mix2_Rho_IF_DownConv",
+            "Mix2_Rho_IF_UpConv",
+            "Mix2_Rho_LO"
+          ]
+        }
+      ],
+      "decorations": 30,
+      "traces": 26,
+      "valid": 0,
+      "invalid": 26,
+      "notes": "26/26 条曲线在给定数据集上不可解析：plot_vs(Mix2_Down_ConvGain, HB.P_LO)(RuntimeError: The expression is invalid and does not have a variable.), plot_vs(Mix2_Up_ConvGain, HB.P_LO)(RuntimeError: The expression is invalid and does not have a variable.), ...",
+      "error": ""
+    },
+    "GS_Mix_SE_SSBNF.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "list",
+          "traces": [
+            "Vload.NC.name",
+            "Vload.NC.vnc"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "nf(2)"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "HB.Zsrc[0]",
+            "HB.Zload[0]",
+            "HB.P_LO[0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "HB.RFfreq[0]",
+            "HB.LOfreq[0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "ConvGain"
+          ]
+        }
+      ],
+      "decorations": 11,
+      "traces": 9,
+      "valid": 0,
+      "invalid": 9,
+      "notes": "9/9 条曲线在给定数据集上不可解析：Vload.NC.name(RuntimeError: The expression is invalid and does not have a variable.), Vload.NC.vnc(RuntimeError: The expression is invalid and does not have a variable.), nf(2)(RuntimeError: The expression is invalid a...",
+      "error": ""
+    },
+    "GS_Mix_SE_Spect.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "Mix1_IF_spectrum"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix1_ConvGain_Dwn",
+            "mix(HB.Vload,Mix1_hilow)"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "HB.Zload[0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix1_ConvGain_Up",
+            "mix(HB.Vload,{1,1})"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "mix(HB.P_RF,{0,1})",
+            "mix(HB.VRFin,{0,1})"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "mix(HB.P_LO,{1,0})",
+            "mix(HB.VLOin,{1,0})"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Mix1_RF_spectrum"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix1_P_LO2IF"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix1_P_LO2RF"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix1_P_RF2IF"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix1_Z_IF_UpConv",
+            "Mix1_Rho_IF_UpConv",
+            "Mix1_VSWR_IF_UpConv"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix1_Z_IF_DownConv",
+            "Mix1_Rho_IF_DownConv",
+            "Mix1_VSWR_IF_DownConv"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix1_Zin_LOport",
+            "Mix1_Rho_LO",
+            "Mix1_VSWR_LO"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Mix1_Zin_RFport",
+            "Mix1_Rho_RF",
+            "Mix1_VSWR_RF"
+          ]
+        }
+      ],
+      "decorations": 42,
+      "traces": 26,
+      "valid": 0,
+      "invalid": 26,
+      "notes": "26/26 条曲线在给定数据集上不可解析：Mix1_IF_spectrum(RuntimeError: The expression is invalid and does not have a variable.), Mix1_ConvGain_Dwn(RuntimeError: The expression is invalid and does not have a variable.), mix(HB.Vload,Mix1_hilow)(RuntimeError...",
+      "error": ""
+    },
+    "GS_Oscillator_LoopGain.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "polar",
+          "traces": [
+            "LoopGain"
+          ]
+        }
+      ],
+      "decorations": 3,
+      "traces": 1,
+      "valid": 0,
+      "invalid": 1,
+      "notes": "1/1 条曲线在给定数据集上不可解析：LoopGain(RuntimeError: The expression is invalid and does not have a variable.)",
+      "error": ""
+    },
+    "GS_Oscillator_Noise.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "vs(dBm(Vout), freq)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "VOUTPhaseNoise"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "OSC_freq"
+          ]
+        }
+      ],
+      "decorations": 4,
+      "traces": 3,
+      "valid": 0,
+      "invalid": 3,
+      "notes": "3/3 条曲线在给定数据集上不可解析：vs(dBm(Vout), freq)(RuntimeError: The expression is invalid and does not have a variable.), VOUTPhaseNoise(RuntimeError: The expression is invalid and does not have a variable.), OSC_freq(RuntimeError: The expression i...",
+      "error": ""
+    },
+    "GS_Oscillator_Spect.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "vs(dBm(Vout), freq)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "VOUTwaveform "
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "OSC_freq"
+          ]
+        }
+      ],
+      "decorations": 4,
+      "traces": 3,
+      "valid": 0,
+      "invalid": 3,
+      "notes": "3/3 条曲线在给定数据集上不可解析：vs(dBm(Vout), freq)(RuntimeError: The expression is invalid and does not have a variable.), VOUTwaveform (RuntimeError: The expression is invalid and does not have a variable.), OSC_freq(RuntimeError: The expression is...",
+      "error": ""
+    },
+    "GS_Oscillator_SpectEnv.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "mag(Vout[1])"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Spectrum"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "freq[0,::]"
+          ]
+        }
+      ],
+      "decorations": 4,
+      "traces": 3,
+      "valid": 0,
+      "invalid": 3,
+      "notes": "3/3 条曲线在给定数据集上不可解析：mag(Vout[1])(RuntimeError: The expression is invalid and does not have a variable.), Spectrum(RuntimeError: The expression is invalid and does not have a variable.), freq[0,::](RuntimeError: The expression is invalid a...",
+      "error": ""
+    },
+    "Generic_GaN_PE_Extract_Progress.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "Id_sim",
+            "Id_data"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(Ciss_sim, Vds_sim)",
+            "plot_vs(Coss_sim,Vds_sim)",
+            "plot_vs(Crss_sim,Vds_sim)",
+            "Ciss_data",
+            "Coss_data",
+            "Crss_data"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(Cgs_sim, Vds_sim)",
+            "plot_vs(Cds_sim, Vds_sim)",
+            "plot_vs(Cgd_sim, Vds_sim)"
+          ]
+        }
+      ],
+      "decorations": 2,
+      "traces": 11,
+      "valid": 0,
+      "invalid": 11,
+      "notes": "11/11 条曲线在给定数据集上不可解析：Id_sim(RuntimeError: The expression is invalid and does not have a variable.), Id_data(RuntimeError: The expression is invalid and does not have a variable.), plot_vs(Ciss_sim, Vds_sim)(RuntimeError: The expression i...",
+      "error": ""
+    },
+    "Generic_IGBT4N_PE_Extract_Progress.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "Ic_sim",
+            "Ic_data"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(Cies_sim, Vce_sim)",
+            "plot_vs(Coes_sim,Vce_sim)",
+            "plot_vs(Cres_sim,Vce_sim)",
+            "Cies_data",
+            "Coes_data",
+            "Cres_data"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(Cge_sim, Vce_sim)",
+            "plot_vs(Cce_sim, Vce_sim)",
+            "plot_vs(Cgc_sim, Vce_sim)"
+          ]
+        }
+      ],
+      "decorations": 2,
+      "traces": 11,
+      "valid": 0,
+      "invalid": 11,
+      "notes": "11/11 条曲线在给定数据集上不可解析：Ic_sim(RuntimeError: The expression is invalid and does not have a variable.), Ic_data(RuntimeError: The expression is invalid and does not have a variable.), plot_vs(Cies_sim, Vce_sim)(RuntimeError: The expression i...",
+      "error": ""
+    },
+    "Generic_IGBT_PE_Extract_Progress.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "Ic_sim",
+            "Ic_data"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(Cies_sim, Vce_sim)",
+            "plot_vs(Coes_sim,Vce_sim)",
+            "plot_vs(Cres_sim,Vce_sim)",
+            "Cies_data",
+            "Coes_data",
+            "Cres_data"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(Cge_sim, Vce_sim)",
+            "plot_vs(Cce_sim, Vce_sim)",
+            "plot_vs(Cgc_sim, Vce_sim)"
+          ]
+        }
+      ],
+      "decorations": 2,
+      "traces": 11,
+      "valid": 0,
+      "invalid": 11,
+      "notes": "11/11 条曲线在给定数据集上不可解析：Ic_sim(RuntimeError: The expression is invalid and does not have a variable.), Ic_data(RuntimeError: The expression is invalid and does not have a variable.), plot_vs(Cies_sim, Vce_sim)(RuntimeError: The expression i...",
+      "error": ""
+    },
+    "Generic_MOSFET_PE_Extract_Diode.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "Idiode.i"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "didt"
+          ]
+        }
+      ],
+      "decorations": 4,
+      "traces": 2,
+      "valid": 0,
+      "invalid": 2,
+      "notes": "2/2 条曲线在给定数据集上不可解析：Idiode.i(RuntimeError: The expression is invalid and does not have a variable.), didt(RuntimeError: The expression is invalid and does not have a variable.)",
+      "error": ""
+    },
+    "Generic_MOSFET_PE_Extract_IVCV.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(Id.i, DC.Vd)",
+            "DC1.Idm"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(Ciss, SP.Vd)",
+            "plot_vs(Coss,SP.Vd)",
+            "plot_vs(Crss,SP.Vd)",
+            "plot_vs(SP1.Cissm,SP.Vd)",
+            "plot_vs(SP1.Cossm,SP.Vd)",
+            "plot_vs(SP1.Crssm,SP.Vd)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(Cgs, SP.Vd)",
+            "plot_vs(Cds, SP.Vd)",
+            "plot_vs(Cgd, SP.Vd)"
+          ]
+        }
+      ],
+      "decorations": 6,
+      "traces": 11,
+      "valid": 0,
+      "invalid": 11,
+      "notes": "11/11 条曲线在给定数据集上不可解析：plot_vs(Id.i, DC.Vd)(RuntimeError: The expression is invalid and does not have a variable.), DC1.Idm(RuntimeError: The expression is invalid and does not have a variable.), plot_vs(Ciss, SP.Vd)(RuntimeError: The expr...",
+      "error": ""
+    },
+    "Generic_MOSFET_PE_Extract_Progress.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "Id_sim",
+            "Id_data"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(Ciss_sim, Vds_sim)",
+            "plot_vs(Coss_sim,Vds_sim)",
+            "plot_vs(Crss_sim,Vds_sim)",
+            "Ciss_data",
+            "Coss_data",
+            "Crss_data"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(Cgs_sim, Vds_sim)",
+            "plot_vs(Cds_sim, Vds_sim)",
+            "plot_vs(Cgd_sim, Vds_sim)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Idiode_sim"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "didt_sim"
+          ]
+        }
+      ],
+      "decorations": 4,
+      "traces": 13,
+      "valid": 0,
+      "invalid": 13,
+      "notes": "13/13 条曲线在给定数据集上不可解析：Id_sim(RuntimeError: The expression is invalid and does not have a variable.), Id_data(RuntimeError: The expression is invalid and does not have a variable.), plot_vs(Ciss_sim, Vds_sim)(RuntimeError: The expression i...",
+      "error": ""
+    },
+    "HB1Tone.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "Spectrum"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "P_gain_transducer"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "freq[1]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "dBm(Vout[1],50)"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "dB(Vout[2]/Vout[1])"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "RFpower"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "dB(Vout[3]/Vout[1])"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "dB(Vout[4]/Vout[1])"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "dB(Vout[5]/Vout[1])"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Zload"
+          ]
+        }
+      ],
+      "decorations": 15,
+      "traces": 10,
+      "valid": 1,
+      "invalid": 9,
+      "notes": "9/10 条曲线在给定数据集上不可解析：Spectrum(RuntimeError: The expression is invalid and does not have a variable.), P_gain_transducer(RuntimeError: The expression is invalid and does not have a variable.), dBm(Vout[1],50)(RuntimeError: The expression i...",
+      "error": ""
+    },
+    "HB1ToneSwptFreq.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "vs(Spectrum[m1,::],freq[m1,::])"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "RFpower[0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "dBm(Vout[1],Zload)",
+            "P_gain_transducer",
+            "dB(Vout[2]/Vout[1])",
+            "dB(Vout[3]/Vout[1])",
+            "dB(Vout[4]/Vout[1])",
+            "dB(Vout[5]/Vout[1])"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "P_gain_transducer"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Spectrum[1]",
+            "Spectrum[3]"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "vs([0::sweep_size(RFfreq)-1],RFfreq)"
+          ]
+        }
+      ],
+      "decorations": 15,
+      "traces": 12,
+      "valid": 0,
+      "invalid": 12,
+      "notes": "12/12 条曲线在给定数据集上不可解析：vs(Spectrum[m1,::],freq[m1,::])(RuntimeError: The expression is invalid and does not have a variable.), RFpower[0](RuntimeError: The expression is invalid and does not have a variable.), dBm(Vout[1],Zload)(RuntimeErr...",
+      "error": ""
+    },
+    "HB1ToneSwptPwr.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "list",
+          "traces": [
+            "freq[0,1]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Pout_dBm",
+            "P_gain_transducer",
+            "dB(Vout[2]/Vout[1])",
+            "dB(Vout[3]/Vout[1])",
+            "dB(Vout[4]/Vout[1])",
+            "dB(Vout[5]/Vout[1])"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "interp(vs(P_gain_transducer,Pout_dBm),,,0.05)",
+            "interp(vs(Gain_Compression,Pout_dBm),,,0.05)",
+            "Interpolated_Gain",
+            "Interpolated_Gain_Comp"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Spectrum[1]",
+            "Spectrum[3]",
+            "vs(Interpolated_Spectrum[1],Interpolated_Pavs_dBm)",
+            "vs(Interpolated_Spectrum[3],Interpolated_Pavs_dBm)"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Gain_Reduction",
+            "Phase_delta"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Interpolated_Gain",
+            "Interpolated_Gain_Comp"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Interpolated_2nd_Harm_dBc",
+            "Interpolated_3rd_Harm_dBc",
+            "Interpolated_4th_Harm_dBc",
+            "Interpolated_5th_Harm_dBc"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Interpolated_Spectrum"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "vs(Pout_dBm_values,Pout_dBm_values)"
+          ]
+        }
+      ],
+      "decorations": 17,
+      "traces": 25,
+      "valid": 0,
+      "invalid": 25,
+      "notes": "25/25 条曲线在给定数据集上不可解析：freq[0,1](RuntimeError: The expression is invalid and does not have a variable.), Pout_dBm(RuntimeError: The expression is invalid and does not have a variable.), P_gain_transducer(RuntimeError: The expression is inv...",
+      "error": ""
+    },
+    "HB2Tone.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "Spectrum"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "P_gain_transducer[0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Pload_dBm[0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "RFpower"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "TOIoutput_low[0]",
+            "TOIoutput_high[0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "TOIinput_low[0]",
+            "TOIinput_high[0]"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Spectrum_zoomed"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "indep(mix(Vload,[{1,0},{0,1}]))"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "FifthOIoutput_low[0]",
+            "FifthOIoutput_high[0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "FifthOIinput_low[0]",
+            "FifthOIinput_high[0]"
+          ]
+        }
+      ],
+      "decorations": 14,
+      "traces": 14,
+      "valid": 0,
+      "invalid": 14,
+      "notes": "14/14 条曲线在给定数据集上不可解析：Spectrum(RuntimeError: The expression is invalid and does not have a variable.), P_gain_transducer[0](RuntimeError: The expression is invalid and does not have a variable.), Pload_dBm[0](RuntimeError: The expression ...",
+      "error": ""
+    },
+    "HB2ToneSwptPwr.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "list",
+          "traces": [
+            "Pload_dBm",
+            "P_gain_transducer",
+            "Gain_Compression"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "TOIoutput_low",
+            "TOIoutput_high"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "TOIinput_low",
+            "TOIinput_high"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "indep(mix(Vload[0,::],[{1,0},{0,1}],Mix[0,::]))"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "plot_vs(ThirdOrdIMD_l, Pload_dBm)",
+            "plot_vs(ThirdOrdIMD_h, Pload_dBm)",
+            "plot_vs(FifthOrdIMD_l, Pload_dBm)",
+            "plot_vs(FifthOrdIMD_h, Pload_dBm)",
+            "Interpolated_ThirdOrdIMD_l",
+            "Interpolated_FifthOrdIMD_l"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "FifthOIoutput_low",
+            "FifthOIoutput_high"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "FifthOIinput_low",
+            "FifthOIinput_high"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Interpolated_Gain",
+            "Interpolated_Gain_Comp"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "interp(vs(P_gain_transducer,Pload_dBm),,,0.05)",
+            "interp(vs(Gain_Compression,Pload_dBm),,,0.05)",
+            "Interpolated_Gain",
+            "Interpolated_Gain_Comp"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Interpolated_TOIoutput_low",
+            "Interpolated_TOIoutput_high",
+            "Interpolated_FifthOIoutput_low",
+            "Interpolated_FifthOIoutput_high"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "vs(Interpolated_Spectrum_zoomed,zoomed_freqs)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "vs(Interpolated_Spectrum,All_freqs)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "vs(Pout_dBm_values,Pout_dBm_values)"
+          ]
+        }
+      ],
+      "decorations": 17,
+      "traces": 31,
+      "valid": 0,
+      "invalid": 31,
+      "notes": "31/31 条曲线在给定数据集上不可解析：Pload_dBm(RuntimeError: The expression is invalid and does not have a variable.), P_gain_transducer(RuntimeError: The expression is invalid and does not have a variable.), Gain_Compression(RuntimeError: The expressio...",
+      "error": ""
+    },
+    "LinearPulseRespT.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "tdr",
+            "IdealSource"
+          ]
+        },
+        {
+          "kind": "stacked",
+          "traces": [
+            "Rx1",
+            "Rx2",
+            "Rx3",
+            "Rx4",
+            "Rx5"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Rx5",
+            "IdealSource"
+          ]
+        }
+      ],
+      "decorations": 16,
+      "traces": 9,
+      "valid": 0,
+      "invalid": 9,
+      "notes": "9/9 条曲线在给定数据集上不可解析：tdr(RuntimeError: The expression is invalid and does not have a variable.), IdealSource(RuntimeError: The expression is invalid and does not have a variable.), Rx1(RuntimeError: The expression is invalid and does not h...",
+      "error": ""
+    },
+    "LinearStepRespT.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "tdr",
+            "IdealSource"
+          ]
+        },
+        {
+          "kind": "stacked",
+          "traces": [
+            "Rx1",
+            "Rx2",
+            "Rx3",
+            "Rx4",
+            "Rx5"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Rx5",
+            "IdealSource"
+          ]
+        }
+      ],
+      "decorations": 16,
+      "traces": 9,
+      "valid": 0,
+      "invalid": 9,
+      "notes": "9/9 条曲线在给定数据集上不可解析：tdr(RuntimeError: The expression is invalid and does not have a variable.), IdealSource(RuntimeError: The expression is invalid and does not have a variable.), Rx1(RuntimeError: The expression is invalid and does not h...",
+      "error": ""
+    },
+    "MixConvGainNF.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "list",
+          "traces": [
+            "ConvGain"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "IF_spectrum"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Vif.NC.name",
+            "Vif.NC.vnc"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "NFdsb",
+            "NFssb"
+          ]
+        }
+      ],
+      "decorations": 11,
+      "traces": 6,
+      "valid": 0,
+      "invalid": 6,
+      "notes": "6/6 条曲线在给定数据集上不可解析：ConvGain(RuntimeError: The expression is invalid and does not have a variable.), IF_spectrum(RuntimeError: The expression is invalid and does not have a variable.), Vif.NC.name(RuntimeError: The expression is invalid a...",
+      "error": ""
+    },
+    "MixTOI.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "Spectrum"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "P_gain_transducer"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Pload_dBm"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Power_RF"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "TOIoutput_low[0]",
+            "TOIoutput_high[0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "TOIinput_low[0]",
+            "TOIinput_high[0]"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Spectrum[low_index::high_index]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "indep(mix(Vif,[{-1,1,0},{-1,0,1}]))"
+          ]
+        }
+      ],
+      "decorations": 12,
+      "traces": 10,
+      "valid": 0,
+      "invalid": 10,
+      "notes": "10/10 条曲线在给定数据集上不可解析：Spectrum(RuntimeError: The expression is invalid and does not have a variable.), P_gain_transducer(RuntimeError: The expression is invalid and does not have a variable.), Pload_dBm(RuntimeError: The expression is inv...",
+      "error": ""
+    },
+    "Name_Date_Dataset.ddt": {
+      "insert_ok": true,
+      "plots": [],
+      "decorations": 1,
+      "traces": 0,
+      "valid": 0,
+      "invalid": 0,
+      "notes": "无曲线（纯装饰版式，可作空白骨架）",
+      "error": ""
+    },
+    "PEPro_ConductedEMI_1PHACDC_Display.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "list",
+          "traces": [
+            "P_Efficiency"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "mag(I_in1)",
+            "mag(I_in2)",
+            "mag(I_load1)",
+            "mag(I_load2)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "CISPR25_1",
+            "CISPR25_2",
+            "CISPR25_3",
+            "CISPR25_4",
+            "CISPR25_5",
+            "CISPR25_6",
+            "CISPR25_7",
+            "LISNTN1_dBuV",
+            "LISNTN2_dBuV"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "LISNCMN",
+            "LISNDN"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "SpAnBandCS25_1",
+            "SpAnBandCS25_2"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "SpAnResCS25_1",
+            "SpAnResCS25_2"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "CISPR25_1",
+            "CISPR25_2",
+            "CISPR25_3",
+            "CISPR25_4",
+            "CISPR25_5",
+            "CISPR25_6",
+            "CISPR25_7",
+            "LISNDN1_dBuV",
+            "LSNDN2_dBuV"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "CISPR25_1",
+            "CISPR25_2",
+            "CISPR25_3",
+            "CISPR25_4",
+            "CISPR25_5",
+            "CISPR25_6",
+            "CISPR25_7",
+            "LISNCMN1_dBuV",
+            "LSNCMN2_dBuV"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "PowerFactor",
+            "DistortionPowerFactor",
+            "THD"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "AC_V_PKs",
+            "AC_V_RMSs",
+            "P_AC_In_SS_Avg"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "P_DC_Out.p"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "V_DC_Out_SS_Avg",
+            "V_DC_Ripple_SS",
+            "P_DC_Out_SS_Avg"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Default_Dataset_Name"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "val(Default_Dataset_Size)",
+            "Default_Dataset_Modified_Date",
+            "Default_Dataset_Modified_Time"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "P_AC_In"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "V_AC_In",
+            "I_AC_In"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "DC_Out",
+            "I_DC_Out.i"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "V_DC_Out_SS",
+            "I_DC_Out_SS"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "V_AC_In_SS",
+            "I_AC_In_SS"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "P_AC_In_SS"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "P_DC_Out_SS"
+          ]
+        }
+      ],
+      "decorations": 6,
+      "traces": 63,
+      "valid": 28,
+      "invalid": 35,
+      "notes": "35/63 条曲线在给定数据集上不可解析：P_Efficiency(RuntimeError: The expression is invalid and does not have a variable.), mag(I_in1)(RuntimeError: The expression is invalid and does not have a variable.), mag(I_in2)(RuntimeError: The expression is inval...",
+      "error": ""
+    },
+    "PEPro_ConductedEMI_DCDC_Display.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "V_load"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Vload_Last_N_Cycles"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Vload_Ripple_P2P"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Vin_mean",
+            "Vload_mean"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Efficiency"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "I_load_Last_N_Cycles"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "I_in_Last_N_Cycles"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "V_in"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Vin_Last_N_Cycles"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "mag(I_in1)",
+            "mag(I_in2)",
+            "mag(I_load1)",
+            "mag(I_load2)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "CISPR25_1",
+            "CISPR25_2",
+            "CISPR25_3",
+            "CISPR25_4",
+            "CISPR25_5",
+            "CISPR25_6",
+            "CISPR25_7",
+            "LISNTN1_dBuV",
+            "LISNTN2_dBuV"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "LISNCMN",
+            "LISNDN"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "SpAnBandCS25_1",
+            "SpAnBandCS25_2"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "SpAnResCS25_1",
+            "SpAnResCS25_2"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "CISPR25_1",
+            "CISPR25_2",
+            "CISPR25_3",
+            "CISPR25_4",
+            "CISPR25_5",
+            "CISPR25_6",
+            "CISPR25_7",
+            "LISNDN1_dBuV",
+            "LSNDN2_dBuV"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "CISPR25_1",
+            "CISPR25_2",
+            "CISPR25_3",
+            "CISPR25_4",
+            "CISPR25_5",
+            "CISPR25_6",
+            "CISPR25_7",
+            "LISNCMN1_dBuV",
+            "LSNCMN2_dBuV"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Pin_mean",
+            "Pload_mean"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Iin_mean",
+            "Iload_mean"
+          ]
+        }
+      ],
+      "decorations": 8,
+      "traces": 51,
+      "valid": 25,
+      "invalid": 26,
+      "notes": "26/51 条曲线在给定数据集上不可解析：V_load(RuntimeError: The expression is invalid and does not have a variable.), Vload_Last_N_Cycles(RuntimeError: The expression is invalid and does not have a variable.), Vload_Ripple_P2P(RuntimeError: The expression...",
+      "error": ""
+    },
+    "PEPro_RadiatedEMI_1PHACDC_Display.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "list",
+          "traces": [
+            "P_Efficiency"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "PowerFactor",
+            "DistortionPowerFactor",
+            "THD"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "AC_V_PKs",
+            "AC_V_RMSs",
+            "P_AC_In_SS_Avg"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "P_DC_Out.p"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "V_DC_Out_SS_Avg",
+            "V_DC_Ripple_SS",
+            "P_DC_Out_SS_Avg"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Default_Dataset_Name"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "val(Default_Dataset_Size)",
+            "Default_Dataset_Modified_Date",
+            "Default_Dataset_Modified_Time"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "P_AC_In"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "V_AC_In",
+            "I_AC_In"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "DC_Out",
+            "I_DC_Out.i"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "V_DC_Out_SS",
+            "I_DC_Out_SS"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "V_AC_In_SS",
+            "I_AC_In_SS"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "P_AC_In_SS"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "P_DC_Out_SS"
+          ]
+        }
+      ],
+      "decorations": 7,
+      "traces": 26,
+      "valid": 3,
+      "invalid": 23,
+      "notes": "23/26 条曲线在给定数据集上不可解析：P_Efficiency(RuntimeError: The expression is invalid and does not have a variable.), PowerFactor(RuntimeError: The expression is invalid and does not have a variable.), DistortionPowerFactor(RuntimeError: The express...",
+      "error": ""
+    },
+    "PEPro_RadiatedEMI_DCDC_Display.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "Vload"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Vin"
+          ]
+        }
+      ],
+      "decorations": 2,
+      "traces": 2,
+      "valid": 0,
+      "invalid": 2,
+      "notes": "2/2 条曲线在给定数据集上不可解析：Vload(RuntimeError: The expression is invalid and does not have a variable.), Vin(RuntimeError: The expression is invalid and does not have a variable.)",
+      "error": ""
+    },
+    "PE_Performance_Testbench_DCDC_Efficiency.ddt": {
+      "insert_ok": false,
+      "plots": [],
+      "decorations": 0,
+      "traces": 0,
+      "valid": 0,
+      "invalid": 0,
+      "notes": "",
+      "error": "RuntimeError: The DDS file failed to load correctly: E:\\ADS\\Programfile\\ADS2027\\circuit\\templates\\PE_Performance_Testbench_DCDC_Efficiency.ddt Error: (E:\\ADS\\Programfile\\ADS2027\\circuit\\templates\\PE_Performance_Testbench_DCDC_Efficiency.ddt line 35, column 1) Operator or statement separator missing. (E:\\ADS\\Programfile\\ADS2027\\circuit\\templates\\PE_Performance_Testbench_DCDC_Efficiency.ddt line ..."
+    },
+    "PE_Performance_Testbench_DCDC_ElectricalFastTransient.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "Vout"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Vin_burst"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Vin_burst-Vin"
+          ]
+        }
+      ],
+      "decorations": 0,
+      "traces": 3,
+      "valid": 0,
+      "invalid": 3,
+      "notes": "3/3 条曲线在给定数据集上不可解析：Vout(RuntimeError: The expression is invalid and does not have a variable.), Vin_burst(RuntimeError: The expression is invalid and does not have a variable.), Vin_burst-Vin(RuntimeError: The expression is invalid and d...",
+      "error": ""
+    },
+    "PE_Performance_Testbench_DCDC_SwitchingLoss.ddt": {
+      "insert_ok": false,
+      "plots": [],
+      "decorations": 0,
+      "traces": 0,
+      "valid": 0,
+      "invalid": 0,
+      "notes": "",
+      "error": "RuntimeError: The DDS file failed to load correctly: E:\\ADS\\Programfile\\ADS2027\\circuit\\templates\\PE_Performance_Testbench_DCDC_SwitchingLoss.ddt Error: (E:\\ADS\\Programfile\\ADS2027\\circuit\\templates\\PE_Performance_Testbench_DCDC_SwitchingLoss.ddt line 35, column 1) Operator or statement separator missing. (E:\\ADS\\Programfile\\ADS2027\\circuit\\templates\\PE_Performance_Testbench_DCDC_SwitchingLoss...."
+    },
+    "PE_Performance_Testbench_DCDC_TransientRecovery.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "Vload[time1::time2]"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "I_load.i"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "transientRecoveryTime"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "Vload"
+          ]
+        }
+      ],
+      "decorations": 0,
+      "traces": 4,
+      "valid": 0,
+      "invalid": 4,
+      "notes": "4/4 条曲线在给定数据集上不可解析：Vload[time1::time2](RuntimeError: The expression is invalid and does not have a variable.), I_load.i(RuntimeError: The expression is invalid and does not have a variable.), transientRecoveryTime(RuntimeError: The expre...",
+      "error": ""
+    },
+    "PE_Performance_Testbench_plot.ddt": {
+      "insert_ok": false,
+      "plots": [],
+      "decorations": 0,
+      "traces": 0,
+      "valid": 0,
+      "invalid": 0,
+      "notes": "",
+      "error": "RuntimeError: The DDS file failed to load correctly: E:\\ADS\\Programfile\\ADS2027\\circuit\\templates\\PE_Performance_Testbench_plot.ddt Error: (E:\\ADS\\Programfile\\ADS2027\\circuit\\templates\\PE_Performance_Testbench_plot.ddt line 1, column 17 in dereference) Failed to dereference value. Variable: \"pageId\" is undefined."
+    },
+    "PE_Performance_Testbench_swloss_plot.ddt": {
+      "insert_ok": false,
+      "plots": [],
+      "decorations": 0,
+      "traces": 0,
+      "valid": 0,
+      "invalid": 0,
+      "notes": "",
+      "error": "RuntimeError: The DDS file failed to load correctly: E:\\ADS\\Programfile\\ADS2027\\circuit\\templates\\PE_Performance_Testbench_swloss_plot.ddt Error: (E:\\ADS\\Programfile\\ADS2027\\circuit\\templates\\PE_Performance_Testbench_swloss_plot.ddt line 1, column 17 in dereference) Failed to dereference value. Variable: \"pageId\" is undefined."
+    },
+    "PE_Thermal.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "PLACEHOLDER_FOR_OUTPUT_NODE_NAME"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "Component",
+            "Power",
+            "Tj"
+          ]
+        }
+      ],
+      "decorations": 2,
+      "traces": 4,
+      "valid": 0,
+      "invalid": 4,
+      "notes": "4/4 条曲线在给定数据集上不可解析：PLACEHOLDER_FOR_OUTPUT_NODE_NAME(RuntimeError: The expression is invalid and does not have a variable.), Component(RuntimeError: The expression is invalid and does not have a variable.), Power(RuntimeError: The express...",
+      "error": ""
+    },
+    "SP_BJT_T.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "IC.i[0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "m1*indep(m1)"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "S(1,1)[0]"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "S(2,2)[0]"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(S(2,1)[0])"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(S(1,2)[0])"
+          ]
+        }
+      ],
+      "decorations": 6,
+      "traces": 6,
+      "valid": 4,
+      "invalid": 2,
+      "notes": "2/6 条曲线在给定数据集上不可解析：IC.i[0](RuntimeError: The expression is invalid and does not have a variable.), m1*indep(m1)(RuntimeError: The expression is invalid and does not have a variable.)",
+      "error": ""
+    },
+    "SP_DiffT.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "smith",
+          "traces": [
+            "S(1,1)"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "S(2,2)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(S(2,1))"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(S(1,2))"
+          ]
+        }
+      ],
+      "decorations": 0,
+      "traces": 4,
+      "valid": 4,
+      "invalid": 0,
+      "notes": "",
+      "error": ""
+    },
+    "SP_FET_T.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "IDS.i[0]"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "m1*indep(m1)"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "S(1,1)[0]"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "S(2,2)[0]"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(S(2,1)[0])"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(S(1,2)[0])"
+          ]
+        }
+      ],
+      "decorations": 6,
+      "traces": 6,
+      "valid": 4,
+      "invalid": 2,
+      "notes": "2/6 条曲线在给定数据集上不可解析：IDS.i[0](RuntimeError: The expression is invalid and does not have a variable.), m1*indep(m1)(RuntimeError: The expression is invalid and does not have a variable.)",
+      "error": ""
+    },
+    "SP_NWA_4PortBiasLogT.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "smith",
+          "traces": [
+            "S(1,1)",
+            "gamma_cmplx",
+            "S(3,3)"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "S(2,2)",
+            "gamma_cmplx",
+            "S(4,4)"
+          ]
+        },
+        {
+          "kind": "polar",
+          "traces": [
+            "S(2,1)",
+            "S(4,3)"
+          ]
+        },
+        {
+          "kind": "polar",
+          "traces": [
+            "S(1,2)",
+            "S(3,4)"
+          ]
+        }
+      ],
+      "decorations": 6,
+      "traces": 10,
+      "valid": 6,
+      "invalid": 4,
+      "notes": "4/10 条曲线在给定数据集上不可解析：S(3,3)(RuntimeError: The expression is invalid and does not have a variable.), S(4,4)(RuntimeError: The expression is invalid and does not have a variable.), S(4,3)(RuntimeError: The expression is invalid and does not...",
+      "error": ""
+    },
+    "SP_NWA_4PortBiasT.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "smith",
+          "traces": [
+            "S(1,1)",
+            "gamma_cmplx",
+            "S(3,3)"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "S(2,2)",
+            "gamma_cmplx",
+            "S(4,4)"
+          ]
+        },
+        {
+          "kind": "polar",
+          "traces": [
+            "S(2,1)",
+            "S(4,3)"
+          ]
+        },
+        {
+          "kind": "polar",
+          "traces": [
+            "S(1,2)",
+            "S(3,4)"
+          ]
+        }
+      ],
+      "decorations": 6,
+      "traces": 10,
+      "valid": 6,
+      "invalid": 4,
+      "notes": "4/10 条曲线在给定数据集上不可解析：S(3,3)(RuntimeError: The expression is invalid and does not have a variable.), S(4,4)(RuntimeError: The expression is invalid and does not have a variable.), S(4,3)(RuntimeError: The expression is invalid and does not...",
+      "error": ""
+    },
+    "SP_NWA_4PortLogT.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "smith",
+          "traces": [
+            "S(1,1)",
+            "gamma_cmplx",
+            "S(3,3)"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "S(2,2)",
+            "gamma_cmplx",
+            "S(4,4)"
+          ]
+        },
+        {
+          "kind": "polar",
+          "traces": [
+            "S(2,1)",
+            "S(4,3)"
+          ]
+        },
+        {
+          "kind": "polar",
+          "traces": [
+            "S(1,2)",
+            "S(3,4)"
+          ]
+        }
+      ],
+      "decorations": 6,
+      "traces": 10,
+      "valid": 6,
+      "invalid": 4,
+      "notes": "4/10 条曲线在给定数据集上不可解析：S(3,3)(RuntimeError: The expression is invalid and does not have a variable.), S(4,4)(RuntimeError: The expression is invalid and does not have a variable.), S(4,3)(RuntimeError: The expression is invalid and does not...",
+      "error": ""
+    },
+    "SP_NWA_4PortT.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "smith",
+          "traces": [
+            "S(1,1)",
+            "gamma_cmplx",
+            "S(3,3)"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "S(2,2)",
+            "gamma_cmplx",
+            "S(4,4)"
+          ]
+        },
+        {
+          "kind": "polar",
+          "traces": [
+            "S(2,1)",
+            "S(4,3)"
+          ]
+        },
+        {
+          "kind": "polar",
+          "traces": [
+            "S(1,2)",
+            "S(3,4)"
+          ]
+        }
+      ],
+      "decorations": 6,
+      "traces": 10,
+      "valid": 6,
+      "invalid": 4,
+      "notes": "4/10 条曲线在给定数据集上不可解析：S(3,3)(RuntimeError: The expression is invalid and does not have a variable.), S(4,4)(RuntimeError: The expression is invalid and does not have a variable.), S(4,3)(RuntimeError: The expression is invalid and does not...",
+      "error": ""
+    },
+    "SP_NWA_LogT.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "smith",
+          "traces": [
+            "S(1,1)"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "S(2,2)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(S(2,1))"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(S(1,2))"
+          ]
+        }
+      ],
+      "decorations": 0,
+      "traces": 4,
+      "valid": 4,
+      "invalid": 0,
+      "notes": "",
+      "error": ""
+    },
+    "SP_NWA_T.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "smith",
+          "traces": [
+            "S(1,1)"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "S(2,2)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(S(2,1))"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(S(1,2))"
+          ]
+        }
+      ],
+      "decorations": 0,
+      "traces": 4,
+      "valid": 4,
+      "invalid": 0,
+      "notes": "",
+      "error": ""
+    },
+    "SProbePairT.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "smith",
+          "traces": [
+            "Gamma1",
+            "Gamma2",
+            "Gamma1_Desired"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "Gamma3",
+            "Gamma4",
+            "Gamma4_Desired"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "StabIndex1",
+            "StabIndex2"
+          ]
+        },
+        {
+          "kind": "polar",
+          "traces": [
+            "Gamma1*Gamma2",
+            "Gamma3*Gamma4"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(InOutS(2,1))",
+            "dB(InOutS(1,2))"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(InOutS(1,1))",
+            "dB(InOutS(2,2))"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "NF"
+          ]
+        }
+      ],
+      "decorations": 10,
+      "traces": 15,
+      "valid": 2,
+      "invalid": 13,
+      "notes": "13/15 条曲线在给定数据集上不可解析：Gamma1(RuntimeError: The expression is invalid and does not have a variable.), Gamma2(RuntimeError: The expression is invalid and does not have a variable.), Gamma3(RuntimeError: The expression is invalid and does no...",
+      "error": ""
+    },
+    "SProbeT.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "smith",
+          "traces": [
+            "Gamma1",
+            "Gamma2",
+            "Gamma1_Desired"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "StabIndex1"
+          ]
+        },
+        {
+          "kind": "polar",
+          "traces": [
+            "Gamma1*Gamma2"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(InOutS(2,1))",
+            "dB(InOutS(1,2))"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(InOutS(1,1))",
+            "dB(InOutS(2,2))"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "NF"
+          ]
+        }
+      ],
+      "decorations": 8,
+      "traces": 10,
+      "valid": 1,
+      "invalid": 9,
+      "notes": "9/10 条曲线在给定数据集上不可解析：Gamma1(RuntimeError: The expression is invalid and does not have a variable.), Gamma2(RuntimeError: The expression is invalid and does not have a variable.), StabIndex1(RuntimeError: The expression is invalid and does...",
+      "error": ""
+    },
+    "S_21_11_wZoom.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "smith",
+          "traces": [
+            "S(1,1)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(S(2,1))"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(S(2,1)[low_index::high_index])"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "S(1,1)[low_index::high_index]",
+            "gamma_cmplx"
+          ]
+        }
+      ],
+      "decorations": 18,
+      "traces": 5,
+      "valid": 5,
+      "invalid": 0,
+      "notes": "",
+      "error": ""
+    },
+    "S_ParamsLargeSignal.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "K"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(S_21)"
+          ]
+        },
+        {
+          "kind": "list",
+          "traces": [
+            "indep(HB.RFpower[0,::])"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "permute(dB(S_21))"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "permute(K)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "permute(dB(S_22))"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "permute(dB(S_12))"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "S_22"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "S_11"
+          ]
+        }
+      ],
+      "decorations": 11,
+      "traces": 9,
+      "valid": 0,
+      "invalid": 9,
+      "notes": "9/9 条曲线在给定数据集上不可解析：K(RuntimeError: The expression is invalid and does not have a variable.), dB(S_21)(RuntimeError: The expression is invalid and does not have a variable.), indep(HB.RFpower[0,::])(RuntimeError: The expression is invalid...",
+      "error": ""
+    },
+    "S_Params_Quad_Smith_Plr.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "smith",
+          "traces": [
+            "S(1,1)",
+            "gamma_cmplx"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "S(2,2)",
+            "gamma_cmplx"
+          ]
+        },
+        {
+          "kind": "polar",
+          "traces": [
+            "S(2,1)"
+          ]
+        },
+        {
+          "kind": "polar",
+          "traces": [
+            "S(1,2)"
+          ]
+        }
+      ],
+      "decorations": 7,
+      "traces": 6,
+      "valid": 6,
+      "invalid": 0,
+      "notes": "",
+      "error": ""
+    },
+    "S_Params_Quad_dB_Smith.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "smith",
+          "traces": [
+            "S(1,1)"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "S(2,2)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(S(2,1))"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(S(1,2))"
+          ]
+        }
+      ],
+      "decorations": 2,
+      "traces": 4,
+      "valid": 4,
+      "invalid": 0,
+      "notes": "",
+      "error": ""
+    },
+    "S_Params_Quad_dB_Smith_Log.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "smith",
+          "traces": [
+            "S(1,1)"
+          ]
+        },
+        {
+          "kind": "smith",
+          "traces": [
+            "S(2,2)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(S(2,1))"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "dB(S(1,2))"
+          ]
+        }
+      ],
+      "decorations": 2,
+      "traces": 4,
+      "valid": 4,
+      "invalid": 0,
+      "notes": "",
+      "error": ""
+    },
+    "YSH_template_1spec.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "YSH_svar"
+          ]
+        }
+      ],
+      "decorations": 13,
+      "traces": 1,
+      "valid": 0,
+      "invalid": 1,
+      "notes": "1/1 条曲线在给定数据集上不可解析：YSH_svar(RuntimeError: The expression is invalid and does not have a variable.)",
+      "error": ""
+    },
+    "YSH_template_2specs.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "YSH_svar"
+          ]
+        }
+      ],
+      "decorations": 16,
+      "traces": 1,
+      "valid": 0,
+      "invalid": 1,
+      "notes": "1/1 条曲线在给定数据集上不可解析：YSH_svar(RuntimeError: The expression is invalid and does not have a variable.)",
+      "error": ""
+    },
+    "YSH_template_3specs.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "YSH_svar"
+          ]
+        }
+      ],
+      "decorations": 19,
+      "traces": 1,
+      "valid": 0,
+      "invalid": 1,
+      "notes": "1/1 条曲线在给定数据集上不可解析：YSH_svar(RuntimeError: The expression is invalid and does not have a variable.)",
+      "error": ""
+    },
+    "YSH_template_4specs.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "YSH_svar"
+          ]
+        }
+      ],
+      "decorations": 22,
+      "traces": 1,
+      "valid": 0,
+      "invalid": 1,
+      "notes": "1/1 条曲线在给定数据集上不可解析：YSH_svar(RuntimeError: The expression is invalid and does not have a variable.)",
+      "error": ""
+    },
+    "YSH_template_5specs.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "YSH_svar"
+          ]
+        }
+      ],
+      "decorations": 25,
+      "traces": 1,
+      "valid": 0,
+      "invalid": 1,
+      "notes": "1/1 条曲线在给定数据集上不可解析：YSH_svar(RuntimeError: The expression is invalid and does not have a variable.)",
+      "error": ""
+    },
+    "ZcGammaCoupled.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "real(ZcDiff)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "imag(ZcDiff)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "real(ZcCommon)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "imag(ZcCommon)"
+          ]
+        }
+      ],
+      "decorations": 2,
+      "traces": 4,
+      "valid": 0,
+      "invalid": 4,
+      "notes": "4/4 条曲线在给定数据集上不可解析：real(ZcDiff)(RuntimeError: The expression is invalid and does not have a variable.), imag(ZcDiff)(RuntimeError: The expression is invalid and does not have a variable.), real(ZcCommon)(RuntimeError: The expression is i...",
+      "error": ""
+    },
+    "ZcGammaSingle.ddt": {
+      "insert_ok": true,
+      "plots": [
+        {
+          "kind": "rect",
+          "traces": [
+            "real(Zc)"
+          ]
+        },
+        {
+          "kind": "rect",
+          "traces": [
+            "imag(Zc)"
+          ]
+        }
+      ],
+      "decorations": 0,
+      "traces": 2,
+      "valid": 0,
+      "invalid": 2,
+      "notes": "2/2 条曲线在给定数据集上不可解析：real(Zc)(RuntimeError: The expression is invalid and does not have a variable.), imag(Zc)(RuntimeError: The expression is invalid and does not have a variable.)",
+      "error": ""
+    }
+  }
+}
