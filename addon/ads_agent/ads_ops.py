@@ -3306,7 +3306,7 @@ def _localize_shared_grounds(instances, connections):
     return result, conns
 
 
-def auto_layout_positions(instances, connections, var_spec=None):
+def auto_layout_positions(instances, connections, var_spec=None, diag=None):
     """按信号流算坐标：主干链一行、分支向下成行、跨链件竖放在行间。
 
     输入是 build_schematic 的 instances/connections 清单（坐标可缺省），
@@ -3320,7 +3320,9 @@ def auto_layout_positions(instances, connections, var_spec=None):
       通用规则。分叉元件与上臂桥接元件的标注自动挪开避免线穿字；
     * 主干 = 端口(Term)间最短路径，放 y=0 行、从左到右（输入口朝右出线）；
     * 其余端口路径去掉已放前缀后作分支，挂在锚点引脚正下方一行
-      （行距 5：4 行参数文本约 2.4 高，上下行文本不重叠），仍从左到右；
+      （行距按 _ROW_GAP_MIN=2.6 起、逐行取 max(2.6, 上行实际深度+0.25)，
+      不再用固定的 5 格；旧注释里的"行距 5"是 2026-09 前的废弃规则），
+      仍从左到右；
     * 不在任何端口路径上的元件（隔离电阻这类跨链件）竖放在上下两行正中，
       对齐上方引入引脚的列，两端由曼哈顿走线补直角；
     * GROUND 紧靠所接地脚，端口外侧稍作横向错位，避免地线沿符号边缘下行；
@@ -3331,6 +3333,30 @@ def auto_layout_positions(instances, connections, var_spec=None):
     gap = _CHAIN_GAP_MIN   # 链内相邻引脚间距基线；place_chain 按前后件文字
     #                        伸出量逐对加大（_pin_text_overhang），简单
     #                        R/L/C 互连不再被统一 1.9 拉远
+
+    def _note(code, detail):
+        """记录一次布局层降级（2026-11-05）。
+
+        布局算法有 5 个"摆不下就悄悄退回更差方案"的出口（主干回退、
+        对称一分二回退、行碰撞重试到上限、标注避让扫不到位、未知器件
+        无文字区）。改造前它们只 print 到 stderr 或干脆不说，用户在
+        图面上看到"图很乱"却拿不到任何可执行的解释。这里把它们收集成
+        结构化条目，由 build_schematic 写进 layout_report 回给调用方
+        （模型与用户都能看到"自动布局退化了、退在哪一步"）。
+
+        diag 为 None 时是零成本空操作；不改坐标、不改返回值语义。
+        """
+        if diag is None:
+            return
+        try:
+            bucket = diag.setdefault("degradations", [])
+            entry = {"code": str(code), "detail": str(detail)}
+            # 同一个出口可能每轮/每件都触发（标注避让 4 轮 × 每个元件），
+            # 去重后才是"退化了哪几类"，不是一串重复行。
+            if entry not in bucket:
+                bucket.append(entry)
+        except Exception:  # noqa: BLE001 — 诊断通道绝不拖垮布局
+            pass
 
     specs = {str(s["name"]): s for s in instances}
 
@@ -3680,8 +3706,19 @@ def auto_layout_positions(instances, connections, var_spec=None):
                     if nx not in path:
                         stack.append((nx, path + (nx,)))
     cand.sort(key=lambda c: (c[0], c[1], c[2]))
-    main = cand[0][2] if cand else _fallback_chain(rf, adj_side if any(adj_side.values())
-                                                   else adj_all)
+    if cand:
+        main = cand[0][2]
+    else:
+        main = _fallback_chain(rf, adj_side if any(adj_side.values()) else adj_all)
+        # 布局层降级必须可见（2026-11-05）：过去这里静默换成"全图最长链"，
+        # 用户只看到主干不是输入→输出，却没有任何字段说明"为什么"。
+        _note("main_fallback",
+              ("这张图里没有端口符号(MOUT/MTERM/TERMG)，主干按全图最长链排；"
+               "如需输入→输出从左到右，请至少放一个输入端口和一个输出端口"
+               if not ports else
+               f"找到 {len(ports)} 个端口（{', '.join(ports[:6])}）但它们之间没有"
+               f"引脚路径连通，主干改用全图最长链；信号流向可能与预期不一致，"
+               f"请检查端口是否接错或缺失"))
 
     def _match_sym_split():
         """识别 输入链→真 T 结→k 条支链(k≥2)→k 路输出 的对称分裂。
@@ -3910,12 +3947,19 @@ def auto_layout_positions(instances, connections, var_spec=None):
         try:
             _place_sym_split(sym_plan)
             sym_rows_used = _sym_rows(len(sym_plan["arms"]))
-        except Exception:  # noqa: BLE001 — 识别了但摆不下就落回通用布局
+        except Exception as _sym_err:  # noqa: BLE001 — 识别了但摆不下就落回通用布局
+            _n_arms = len(sym_plan.get("arms") or [])
             placed.clear()
             resolved_angle.clear()
             assigned.clear()
             row_of.clear()
             sym_plan = None
+            # 降级必须可见：识别出对称一分二却摆不下，整段计算作废后
+            # 改用通用布局，图面与"对称经典画法"完全不同 —— 用户需要
+            # 知道这是退化而不是算法没识别出来（2026-11-05）。
+            _note("sym_split_fallback",
+                  f"识别出 {_n_arms} 路对称一分二但摆不下"
+                  f"（{type(_sym_err).__name__}: {_sym_err}），已退回通用信号流布局")
 
     if not sym_plan:
         assigned = set(main)
@@ -5009,6 +5053,13 @@ def auto_layout_positions(instances, connections, var_spec=None):
                         if _crash:
                             break
                     if not _crash or row >= 12:
+                        if _crash:
+                            # 行碰撞重试到上限（12 行）仍撞：接受碰撞而不是
+                            # 无限下移。这是布局质量真实下降，必须报出来
+                            #（2026-11-05：过去静默，用户只看到"两个元件叠了"）。
+                            _note("row_crash_accepted",
+                                  f"分支链 {sorted(tail)[:4]} 下移到第 {row} 行仍与已放元件"
+                                  f"重叠，已接受该重叠（行重试上限 12）")
                         break
                     placed.clear()
                     placed.update(_snap)
@@ -5456,13 +5507,24 @@ def auto_layout_positions(instances, connections, var_spec=None):
     #      一并复查（已避开的不会被动，幂等）。实机证据：MTEE 拓扑
     #      layout=auto 时 pin3 下拉竖线穿 MTEE 自己 6 行文字、隔离电阻
     #      下端长横线穿支路文字（2026-09-29 渲染实测 7 处）。
+    _zone_unknown_reported = set()
+
     def _zone_of(n, extra=(0.0, 0.0)):
         p = placed[n]
         old = p.get("annot") or (0.0, 0.0)
         key = _master_short(specs[n]["master"]) if n in specs else "VAR"
         angle = _angle_of(n) if n in specs else None
-        return _annot_text_zone(key, p["x"], p["y"],
-                                old[0] + extra[0], old[1] + extra[1], angle)
+        z = _annot_text_zone(key, p["x"], p["y"],
+                             old[0] + extra[0], old[1] + extra[1], angle)
+        # 未建档 master：文字区返回 None → 该件文字完全不参与避让与互压检查
+        #（GROUND 是真实无文字，属正常情形，不报）。新增器件类型必须补
+        # _annot_text_zone 的盒，否则文字被线穿过也不会有任何提示（2026-11-05）。
+        if z is None and key not in ("GROUND",) and key not in _zone_unknown_reported:
+            _zone_unknown_reported.add(key)
+            _note("annot_zone_unknown",
+                  f"{key} 没有登记文字区模型（_annot_text_zone），其标注不参与"
+                  f"走线避让与互压检查；如出现线压字，需在该表补 {key} 的渲染实测盒")
+        return z
 
     def _hard_seg_hit(pt_a, pt_b, z, n):
         """7.5 避让的冲突判定：分级口径统一走 text_wire_conflict_level
@@ -5685,6 +5747,12 @@ def auto_layout_positions(instances, connections, var_spec=None):
                 if fixed:
                     break
             # 所有候选都躲不开（扫掠型长线）：保持原位，由路由层处理
+            if not fixed:
+                # 标注避让失败必须可见（2026-11-05）：这里"保持原位"意味着
+                # 文字区被规划线穿过，图面上是"线压字"。路由层只能避免新增
+                # 线穿过，无法搬走文字。
+                _note("annot_unresolved",
+                      f"{n} 的标注在 4 轮候选扫描内无可用位置，保持原位等待路由层避让")
         if not changed:
             break
 
@@ -6527,11 +6595,19 @@ def build_schematic(args: dict, ctx=None) -> dict:
         # 架构改动，本次不做）。这里至少把耗时如实报出来，让"卡了多久、
         # 卡在哪一步"可查，而不是靠用户感觉。
         _layout_t0 = time.monotonic()
-        positions = auto_layout_positions(instances, connections, var_spec)
+        # 布局层降级诊断（2026-11-05）：auto_layout_positions 有 5 个"摆不下就
+        # 退回更差方案"的出口。过去它们只 print 到 stderr 或完全不说，用户看到
+        # 图面变乱却拿不到可执行解释。这里收集成结构化条目写进 layout_report，
+        # 让模型与用户都能看到"退化了、退在哪一步、要不要改清单重摆"。
+        _layout_diag = {}
+        positions = auto_layout_positions(instances, connections, var_spec,
+                                          diag=_layout_diag)
         _layout_ms = (time.monotonic() - _layout_t0) * 1000.0
         layout_report = {"method": "auto（信号流布局）",
                          "n_instances": len(instances),
                          "layout_ms": round(_layout_ms, 1)}
+        if _layout_diag.get("degradations"):
+            layout_report["degradations"] = _layout_diag["degradations"]
         # 网络级走线计划（2026-09-29 用户规则 2）:先按电气网络规划共享
         # 线段再绘制 —— 同一节点左右出线共线、T 形分支、同 net 走廊豁免
         _wire_t0 = time.monotonic()
@@ -6585,8 +6661,12 @@ def build_schematic(args: dict, ctx=None) -> dict:
                     f"instances[{i}]（{spec.get('name')}）缺少坐标 {ax}；"
                     "自己排坐标请给全 x/y，或用 layout=\"auto\" 让工具按信号流自动布局")
 
-    # GND 朝向规范化（两轮用户反馈：横着的地 / 倒挂的正地）：按连线对端
-    # 引脚相对 GND 的接入方向定角度（下 0°/上 180°/右 90°/左 270°），
+    # GND 朝向规范化（两轮用户反馈：横着的地 / 倒挂的正地）：按 GND 相对
+    # 被接地引脚的方位定角度（ADS 逆时针，0=右 / 90=上 / 180=左 / 270=下）：
+    # GND 在引脚上方→90、下方→270、右方→0、左方→180（_gnd_normalized_angles
+    # 用 dy=gnd.y-pin.y，dy>0 取 90）。注意旧注释曾写"下 0°/上 180°/右 90°/
+    # 左 270°"，与实现和 tests/test_auto_layout.py 的断言都相反 —— 错的只是
+    # 注释，代码本身正确。
     # 覆盖模型乱给的 angle，mirror 同剥（对地翻转无意义）。
     gnd_angles = _gnd_normalized_angles(instances, connections)
     if gnd_angles:
@@ -7627,6 +7707,164 @@ def _resolve_dataset_expr(expr, all_names):
     return "", ""
 
 
+def _dataset_sidecars(path: str, limit: int = 20) -> dict:
+    """扫 .ds 同目录，列出**现在就能取数**的旁路文件。
+
+    2026-11-05 事故里，.ds 被就地覆盖后完全打不开，但同目录还留着上一次
+    成功读取时落盘的 ``*.csv``（read_dataset / read_traces 都会写）。
+    这里把它们列出来，让"数据集毁了"至少还能拿到数。
+    """
+    out = {"scanned_dir": "", "csv": [], "data_chunks": [], "data_dirs": [],
+           "note": ""}
+    try:
+        folder = os.path.dirname(os.path.abspath(path))
+    except Exception:  # noqa: BLE001
+        return out
+    out["scanned_dir"] = folder
+    if not os.path.isdir(folder):
+        out["note"] = f"目录不存在：{folder}"
+        return out
+    try:
+        entries = list(os.scandir(folder))
+    except OSError as e:
+        out["note"] = f"无法列出目录：{type(e).__name__}: {e}"
+        return out
+
+    def _sort_key(entry):
+        try:
+            return entry.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    entries.sort(key=_sort_key, reverse=True)
+    for entry in entries:
+        try:
+            if entry.is_file():
+                name = entry.name
+                if name.lower().endswith(".csv"):
+                    if len(out["csv"]) < limit:
+                        out["csv"].append({"path": entry.path,
+                                           "size": entry.stat().st_size})
+                elif name.lower().endswith("_data"):
+                    if len(out["data_chunks"]) < limit:
+                        out["data_chunks"].append({"path": entry.path,
+                                                   "size": entry.stat().st_size})
+            elif entry.is_dir() and entry.name.lower().endswith("_data"):
+                if len(out["data_dirs"]) < limit:
+                    try:
+                        n = len(os.listdir(entry.path))
+                    except OSError:
+                        n = -1
+                    out["data_dirs"].append({"path": entry.path, "entries": n})
+        except OSError:
+            continue
+    if not out["csv"] and not out["data_chunks"] and not out["data_dirs"]:
+        out["note"] = ("同目录没有 *.csv 旁路文件（说明这份 .ds 从没被 read_dataset / "
+                       "read_traces 成功读过），只能用同目录 *_data 分块或重跑仿真")
+    return out
+
+
+def _dataset_open_error(path: str, exc: BaseException, *, reason: str = "dataset_open_failed",
+                        diagnosis: str = "") -> dict:
+    """把 dataset.open 的失败变成**可诊断、可自救**的结构化结果。
+
+    过去这里是裸调用：RuntimeError 一路冒泡到工具层，模型只看到一行
+    "header of the VM file is dirty"，既不知道发生了什么、也不知道同目录
+    还有 CSV 能用。现在如实分三块：原始报错、为什么会这样、现在还能怎么取数。
+
+    ``reason`` 区分两种失败：打不开（dataset_open_failed）与"打得开但 0 个
+    数据块"（dataset_empty）—— 后者实测同样会发生在被 create_dataset 覆盖过的
+    文件上，只是 ADS 不抛错，更必须主动点破。
+    """
+    text = str(exc)
+    low = text.lower()
+    dirty = ("dirty" in low) or ("vm file" in low) or ("not saved properly" in low)
+    sidecars = _dataset_sidecars(path)
+    err = {
+        "path": path,
+        "ok": False,
+        "reason": reason,
+        "error": f"{type(exc).__name__}: {text}",
+        "file": {},
+        "sidecars": sidecars,
+        "recoverable": False,
+        "correct_usage": ("只读取数用 dataset.open(path)（默认只读）；写新结果请换新路径"
+                          "（带时间戳）。create_dataset(已有路径) 和以 'w'/'a' 模式打开 .ds "
+                          "都会就地改写，写句柄一中断文件头就停在未闭合状态。"),
+    }
+    try:
+        st = os.stat(path)
+        info = {"exists": True, "size": st.st_size,
+                "mtime": datetime.datetime.fromtimestamp(st.st_mtime).strftime(
+                    "%Y-%m-%d %H:%M:%S")}
+        if st.st_size <= 64 * 1024 * 1024:
+            import hashlib
+
+            h = hashlib.md5()
+            with open(path, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            info["md5"] = h.hexdigest()
+        err["file"] = info
+    except OSError as e:
+        err["file"] = {"exists": False, "error": f"{type(e).__name__}: {e}"}
+
+    if diagnosis:
+        err["diagnosis"] = diagnosis
+    elif not err["file"].get("exists"):
+        # 先判"文件没了"：路径不存在时上游给的任何报错文本都不该盖过这个事实。
+        err["diagnosis"] = "该 .ds 路径不存在；可能是仿真没落盘、或路径被移动/删除。"
+    elif dirty:
+        err["diagnosis"] = (
+            "该 .ds 的文件头未闭合（dirty），典型原因是 create_dataset(已有路径) 或"
+            "以写模式打开的句柄覆盖/中断 —— 原始 .ds 内容已不可恢复。")
+    else:
+        err["diagnosis"] = ("文件存在但打不开；可能是其他进程仍持有写句柄，"
+                            "或 ADS 版本/数据集格式不匹配。")
+
+    usable = sidecars.get("csv") or []
+    hint = []
+    if usable:
+        hint.append("同目录有上次成功读取时落盘的 CSV 副本，可直接读它取数（不需要 .ds）："
+                    + "；".join(c["path"] for c in usable[:5]))
+    else:
+        hint.append("同目录没有 CSV 旁路副本（*.csv）；若报告里已有过该数据集的数值，"
+                    "应以已落盘/已报告的结果为准，不要用 .ds 重读。")
+    if sidecars.get("data_dirs") or sidecars.get("data_chunks"):
+        chunks = [d["path"] for d in sidecars.get("data_dirs", [])]
+        chunks += [d["path"] for d in sidecars.get("data_chunks", [])]
+        hint.append("同目录还有 *_data 分块：" + "；".join(chunks[:5]))
+    hint.append("要重新拿到数据只能重跑仿真（run_simulation）；不要在同一个 .ds 上"
+                "调用 create_dataset 或写模式打开。")
+    err["hint"] = " ".join(hint)
+    err["next_steps"] = ["读同目录 CSV 旁路（见 sidecars.csv）",
+                         "或重跑仿真生成新数据集",
+                         "不要对同一 .ds 用 create_dataset / open(...,'w')"]
+    return err
+
+
+def _dataset_empty_error(path: str) -> dict:
+    """``open()`` 成功但数据块为空：同样是"这份数据集已经不是原来的内容了"。
+
+    2026-11-05 实机确认：被 create_dataset 覆盖的 82432 字节 .ds，ADS 的
+    ``open(path)`` **不抛错**，只是安静返回 keys()==[]（open 和 create_dataset
+    在同一进程/不同进程都是这个表现）。所以不能只兜住异常分支，否则模型会
+    把"空数据集"当成"这份结果本来就没数据"。
+    """
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        size = -1
+    # 典型损坏形态：被截短到 82432 字节（正常单块 S 参数数据集约 96768 字节）。
+    return _dataset_open_error(
+        path, RuntimeError("dataset.open() 成功但数据块为空（0 个变量）"),
+        reason="dataset_empty",
+        diagnosis=(
+            "该 .ds 能打开但是空数据集（0 个数据块）。实测这正是被 "
+            "create_dataset(已有路径) 覆盖后的状态：文件头还在，内容表被清空，"
+            f"现场文件 {size} 字节；原始数据不可恢复。"))
+
+
 def read_dataset(args: dict, ctx=None) -> dict:
     path = args["path"]
     expressions = args.get("expressions") or []
@@ -7634,11 +7872,20 @@ def read_dataset(args: dict, ctx=None) -> dict:
 
     import keysight.ads.dataset as dataset
 
-    data = dataset.open(path)
+    try:
+        data = dataset.open(path)
+    except Exception as e:  # noqa: BLE001 — 打开失败要变成可诊断结果，不能只冒泡
+        return _dataset_open_error(path, e)
     try:
         all_names = [str(k) for k in (data.keys() if hasattr(data, "keys") else data)]
     except Exception:
         all_names = []
+
+    # 实测（2026-11-05）：被 create_dataset 覆盖过的 .ds，ADS 不一定抛错 ——
+    # open() 会安静地返回一个 keys() == [] 的数据集。这种"打得开但是空的"
+    # 比抛错更容易骗人（过去它就安静地返回 variables=[]），必须同样点破。
+    if not all_names:
+        return _dataset_empty_error(path)
 
     if not expressions:
         return {"path": path, "variables": all_names, "note": "未指定 expressions，仅列出变量名"}
@@ -7960,11 +8207,18 @@ def read_traces(args: dict, ctx=None) -> dict:
 
     import keysight.ads.dataset as dataset
 
-    data = dataset.open(path)
+    try:
+        data = dataset.open(path)
+    except Exception as e:  # noqa: BLE001 — 打开失败要变成可诊断结果，不能只冒泡
+        return _dataset_open_error(path, e)
     try:
         all_names = [str(k) for k in (data.keys() if hasattr(data, "keys") else data)]
     except Exception:  # noqa: BLE001
         all_names = []
+
+    # 同 read_dataset：被覆盖过的 .ds 会"打得开但 0 个数据块"，不能静默返回空 traces。
+    if not all_names:
+        return _dataset_empty_error(path)
 
     out = {"path": path, "variables": all_names, "traces": {}}
     # 同一数据块常被多个表达式命中（S21/S11/S22 都来自同一个 SP 块）。
@@ -8043,12 +8297,61 @@ def read_traces(args: dict, ctx=None) -> dict:
             "x_unit": _series_unit(df, x_col),
             "y_unit": "dB" if transform == "db" else (_series_unit(df, y_col) or _expr_unit(expr)),
         })
+        # 旁路留存：把**完整**曲线（降采样前）落盘成 CSV，就放在 .ds 同目录。
+        # 2026-11-05 事故里 .ds 被覆盖后只剩 read_dataset 落过的 CSV 能救急；
+        # read_traces 是取完整曲线的主入口，却没有落盘 —— 这里补上，让"数据集
+        # 被毁仍能取数"成为默认能力，而不是靠上一次恰好读过 read_dataset。
+        try:
+            csv_path, rows = _write_trace_csv(path, expr, x_col, y_col, x, y,
+                                              entry["x_unit"], entry["y_unit"])
+            entry["csv_path"] = csv_path
+            entry["csv_rows"] = rows
+        except Exception as e:  # noqa: BLE001 — 落盘失败不能连累曲线返回，但要如实说
+            entry["csv_error"] = f"{type(e).__name__}: {e}"
         if max_points > 0 and len(x) > max_points:
             xs, ys = _downsample_minmax(x, y, max_points)
             entry["x"], entry["y"] = xs, ys
             entry["truncated"] = True
+            if entry.get("csv_path"):
+                entry["note"] = (f"返回的 x/y 已保极值降采样到 {len(xs)} 点（truncated）；"
+                                 f"完整 {entry['n_points']} 点已在 csv_path 里")
         out["traces"][expr] = entry
     return out
+
+
+def _safe_trace_name(expr: str) -> str:
+    """表达式 -> 文件名安全片段（SP1.SP.S(2,1) -> SP1.SP.S_2_1_）。
+
+    与 read_dataset 已有的清洗规则保持一致，这样两条路径写出的 CSV 同名同形。
+    """
+    name = str(expr or "")
+    for ch in (",", "(", ")", " ", "/", "\\", ":", "*", "?", '"', "<", ">", "|"):
+        name = name.replace(ch, "_")
+    return name
+
+
+def _write_trace_csv(path, expr, x_col, y_col, x, y, x_unit, y_unit):
+    """把一条完整曲线写成 ``<ds目录>/<表达式>.csv``，返回 (csv_path, 行数)。
+
+    表头带单位（``freq[GHz]`` / ``S[2,1][dB]``），数据行是完整精度数值。
+    .ds 本身不存在时（比如调用方给了个占位路径）不落盘 —— 免得往当前目录
+    或别的地方丢一个无主的 CSV。
+    """
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"数据集文件不存在，未落盘旁路 CSV: {path}")
+    folder = os.path.dirname(os.path.abspath(path))
+    csv_path = os.path.join(folder, f"{_safe_trace_name(expr)}.csv")
+
+    def _unit(col, unit):
+        text = f"{col}[{unit}]" if unit else str(col)
+        return text.replace('"', '""')
+
+    lines = [f'"{_unit(x_col, x_unit)}","{_unit(y_col, y_unit)}"']
+    for a, b in zip(x, y):
+        lines.append(f"{a!r},{b!r}")
+    with open(csv_path, "w", encoding="utf-8", newline="") as fh:
+        fh.write("\n".join(lines) + "\n")
+    return csv_path, len(lines) - 1
 
 
 def _num(v):
@@ -8504,6 +8807,367 @@ def _ctx_phase(ctx, phase: str) -> None:
         pass
 
 
+# ---------------------------------------------------------------------------
+# 数据集破坏性写入拦截（run_python 执行前的**静态**检查）
+# ---------------------------------------------------------------------------
+#
+# 2026-11-05 事故：模型在 run_python 里对一份正常的 96768 字节 .ds 调用了
+# keysight.ads.dataset.create_dataset(同一路径)。该函数不检查目标是否存在、
+# 也不 os.remove，直接把既有文件的头覆盖掉 —— 文件当场截成 82432 字节，之后
+# 再 dataset.open() 只得到：
+#   RuntimeError: Failed to create a new local control file for "...":
+#   The header of the VM file is dirty.  It is possible the file was not saved
+#   properly.
+# 原始数据不可恢复（覆盖即破坏，没有可回滚的尾部记录），用户只能重跑仿真。
+#
+# 下面这层在 exec 之前扫一遍脚本文本（AST），对"会就地破坏 .ds 的写操作"默认
+# 拒绝。**这不是沙箱**：只认清字面量路径和静态可判的写法，动态拼出来的路径、
+# 变量间接传参、getattr/eval/exec、从文件读入的代码、以及库内部完成的覆盖都
+# 拦不住（见 _DATASET_GUARD_HINT）。
+
+_DATASET_GUARD_HINT = (
+    "说明：这是对脚本文本的静态检查（AST），不是沙箱。它只认识字面量路径和静态"
+    "可判的写法；通过变量间接传参、动态 getattr/eval/exec、从文件读入代码、或任何"
+    "库内部完成的覆盖都拦不住。"
+)
+
+# 打开模式里含这些字符的视为"写"（只读的 r / rb 不含）。
+_DS_WRITE_MODE_CHARS = ("w", "a", "x", "+")
+
+_DATASET_GUARD_FIX_CREATE = (
+    "写新路径（带时间戳，例如 f\"..._{time.strftime('%Y%m%d_%H%M%S')}.ds\"）；"
+    "确实要整体重建同一个文件用 dataset.open(path, \"w\")——它会先 os.remove 再 create，"
+    "不是在既有文件上就地覆盖文件头"
+)
+
+_DATASET_GUARD_FIX_READ = (
+    "只读取数请用 dataset.open(path)（只读）或 open_dataset_for_reading(path)，"
+    "再 block.to_dataframe()"
+)
+
+
+def _node_text(node) -> str:
+    """表达式节点 -> 最接近源码的文本（只做文本判定，绝不执行任何代码）。"""
+    import ast
+
+    if node is None:
+        return ""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        parts = []
+        for value in node.values:
+            literal = getattr(value, "value", None)
+            parts.append(literal if isinstance(literal, str) else "\x00")
+        return "".join(parts)
+    try:
+        return ast.unparse(node)
+    except Exception:  # noqa: BLE001 — unparse 失败就退回空串：既不误判也不放行
+        return ""
+
+
+def _mentions_dataset(text: str) -> bool:
+    """文本里出现 .ds 就视为疑似数据集路径（宁可误报，见模块注释）。"""
+    return ".ds" in (text or "").lower()
+
+
+#: 变量名里出现这些词就当成"可能指向数据集"，即使看不到字面量路径。
+#: 代价是极少数叫 ds / dataset 的普通变量会被误报一次 —— 这个方向上
+#: 误报（让用户显式允许一次）远便宜于静默覆盖掉一份仿真结果。
+_DATASET_NAME_HINTS = ("dataset", "kds", "_ds", "ds_", "dset")
+
+
+def _looks_like_dataset_name(text: str) -> bool:
+    """变量/属性名像数据集就保守拒绝（``os.remove(ds_path)`` 这种写法）。"""
+    low = (text or "").strip().lower()
+    if not low:
+        return False
+    if low.endswith(".ds"):
+        return True
+    return any(hint in low for hint in _DATASET_NAME_HINTS)
+
+
+def _call_dotted(func) -> str:
+    """把调用目标还原成点号形式（dataset.create_dataset / os.remove / open）。"""
+    import ast
+
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        base = _call_dotted(func.value)
+        return f"{base}.{func.attr}" if base else func.attr
+    return ""
+
+
+def _str_literal(node):
+    """字面量字符串直接返回，其它（含变量、f-string）返回 None。"""
+    import ast
+
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def dataset_write_guard(code: str) -> dict:
+    """静态扫描脚本里会就地破坏 .ds 的写操作（不执行代码、不碰文件系统）。
+
+    返回 ``{"violations": [...], "parsed": bool, "fallback": str}``，每个
+    violation 是 ``{"line", "code", "kind", "why", "fix"}``。
+
+    判定策略：AST 优先（``compile(..., ast.PyCF_ONLY_AST)``）。语法错误的脚本
+    本来也进不了 exec（无副作用可言），但仍用正则粗扫 create_dataset /
+    open_dataset_for_read_write 这两个最危险的名字，避免"把语法改坏就绕过检查"
+    －－方向是宁可误报。
+    """
+    import ast
+
+    violations: list[dict] = []
+
+    def add(node, kind, why, fix):
+        try:
+            text = ast.unparse(node)
+        except Exception:  # noqa: BLE001
+            text = ""
+        violations.append({
+            "line": int(getattr(node, "lineno", 0) or 0),
+            "code": text[:240],
+            "kind": kind,
+            "why": why,
+            "fix": fix,
+        })
+
+    try:
+        tree = compile(code, "<ads_agent-guard>", "exec", ast.PyCF_ONLY_AST)
+    except SyntaxError as e:
+        flat = re.sub(r"\s+", "", str(code))
+        for token, kind in (("create_dataset(", "create_dataset"),
+                            ("open_dataset_for_read_write(", "read_write")):
+            if token in flat:
+                violations.append({
+                    "line": 0, "code": token, "kind": kind,
+                    "why": "脚本无法解析（语法错误），但命中了高危写法，按最保守方式拒绝",
+                    "fix": "先修好语法；确需覆盖 .ds 时显式加 allow_dataset_overwrite=True",
+                })
+        return {"violations": violations, "parsed": False,
+                "fallback": f"SyntaxError: {e.msg}"}
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        dotted = _call_dotted(node.func)
+        if not dotted:
+            continue
+        last = dotted.rsplit(".", 1)[-1]
+        args = list(node.args)
+        kwargs = {k.arg: k.value for k in node.keywords if k.arg}
+        receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
+
+        if last == "create_dataset":
+            add(node, "create_dataset",
+                "create_dataset 不检查目标是否已存在，直接把既有 .ds 的文件头覆盖掉"
+                "（实测：96768 字节的数据集被截成 82432 字节，之后再也打不开）",
+                _DATASET_GUARD_FIX_CREATE)
+            continue
+
+        if last in ("open_dataset_for_read_write", "open_dataset_for_write"):
+            add(node, "read_write",
+                "以读写方式打开 .ds 会就地改写文件；写句柄没关就退出，文件头会停在"
+                "未闭合状态（再打开报 The header of the VM file is dirty）",
+                "读数用只读的 dataset.open(path)；确需写就在副本上做，写完显式 close")
+            continue
+
+        # 复制/移动文件到 .ds 上：不经过 create_dataset，但同样把目标就地换掉。
+        if last in ("copy", "copy2", "copyfile", "copytree"):
+            dst = args[1] if len(args) >= 2 else kwargs.get("dst")
+            if _mentions_dataset(_node_text(dst)) or _looks_like_dataset_name(
+                    _node_text(dst)):
+                add(node, "copy_over",
+                    f"shutil.{last} 会把目标文件整体替换；若目标是 .ds，等于用别的"
+                    "文件覆盖掉一份仿真结果（同样不可恢复）",
+                    "复制到新路径（带时间戳），不要以既有 .ds 为目标")
+                continue
+
+        if last in ("rmtree", "rmdir", "removedirs"):
+            add(node, "rmtree",
+                f"{last} 会删掉整棵目录，目录里的 .ds 与 *_data 一并消失且不进回收站",
+                "只删自己刚建的临时目录；确需删除既有结果目录时显式加 allow_dataset_overwrite=True")
+            continue
+
+        # pathlib / numpy / io.FileIO / os.open 这些"不叫 open 的写入口"，
+        # 只要目标是字面量 .ds 就拦（它们都能把文件头截断）。
+        if last in ("write_bytes", "write_text"):
+            if (_mentions_dataset(_node_text(receiver))
+                    or _looks_like_dataset_name(_node_text(receiver))):
+                add(node, "write_file",
+                    f"Path.{last} 会清空并重写整个文件；对 .ds 来说等于毁掉数据集",
+                    "写新路径；要重建数据集用 dataset.open(path, 'w')")
+            continue
+
+        if last in ("save", "savez", "savez_compressed", "savetxt", "tofile"):
+            target = args[0] if args else kwargs.get("file") or kwargs.get("fname")
+            if _mentions_dataset(_node_text(target)):
+                add(node, "write_file",
+                    f"{last} 会把数组直接写到目标路径，覆盖同名 .ds",
+                    "换 .npy/.txt 扩展名或新路径，不要写进 .ds")
+            continue
+
+        if last == "FileIO":
+            target = args[0] if args else kwargs.get("file")
+            mode = _str_literal(args[1] if len(args) >= 2 else kwargs.get("mode"))
+            if _mentions_dataset(_node_text(target)) and mode and any(
+                    c in mode for c in _DS_WRITE_MODE_CHARS):
+                add(node, "open_write",
+                    f"io.FileIO 以 {mode!r} 打开会就地截断/改写 .ds",
+                    _DATASET_GUARD_FIX_READ)
+            continue
+
+        if dotted in ("os.open", "os.openat"):
+            # os.open 的第二个参数是旗标位掩码，没有 mode 字符串可读。
+            flags = args[1] if len(args) >= 2 else kwargs.get("flags")
+            flag_text = _node_text(flags).upper()
+            if _mentions_dataset(_node_text(args[0] if args else None)) and any(
+                    name in flag_text for name in
+                    ("O_WRONLY", "O_RDWR", "O_TRUNC", "O_CREAT", "O_APPEND")):
+                add(node, "open_write",
+                    "os.open 带写/截断旗标会就地改写 .ds（且不经过 create_dataset）",
+                    _DATASET_GUARD_FIX_READ)
+            continue
+
+        if last in ("exec", "eval"):
+            # 代码藏在字符串里：AST 看不进去，只能按文本粗判，宁可误报。
+            payload = " ".join(_node_text(t) for t in args)
+            if "create_dataset" in payload:
+                add(node, "exec_string",
+                    "把 create_dataset 藏进 exec/eval 的字符串里，静态检查看不到调用点；"
+                    "但这段字符串确实会覆盖 .ds",
+                    "直接写清楚调用（只读用 dataset.open）；确需覆盖时显式允许一次")
+            continue
+
+        if last == "getattr":
+            name = _str_literal(args[1] if len(args) >= 2 else kwargs.get("name"))
+            if name in ("create_dataset", "open_dataset_for_read_write",
+                        "open_dataset_for_write"):
+                add(node, "getattr_dynamic",
+                    f"用 getattr 取 {name} 再调用，等于绕过写死的拦截规则；"
+                    "该函数会就地覆盖 .ds",
+                    "直接调用并改成只读/新路径写法")
+            continue
+
+        if last in ("remove", "unlink", "replace", "rename", "move"):
+            targets = list(args)
+            if receiver is not None:
+                targets.append(receiver)
+            texts = [_node_text(t) for t in targets]
+            literal_hit = any(_mentions_dataset(t) for t in texts)
+            # 路径来自变量时字面量看不出 .ds，但变量名往往就写着：宁可误报。
+            named_hit = any(_looks_like_dataset_name(t) for t in texts)
+            if literal_hit or named_hit:
+                add(node, "remove",
+                    f"{last} 会删除或移走已有文件；对 .ds 来说等于整份仿真结果丢失",
+                    "改用新路径命名（带时间戳），不要移动/删除既有 .ds")
+            continue
+
+        if last != "open":
+            continue
+
+        # 三种真实写法都要覆盖：dataset.open(path, "w")、open(p, "wb")、
+        # Path("x.ds").open("w")（唯一的位置参数其实是模式，路径在接收者上）。
+        mode_node = kwargs.get("mode")
+        path_node = args[0] if args else kwargs.get("path") or kwargs.get("file")
+        if mode_node is None and len(args) >= 2:
+            mode_node = args[1]
+        mode = _str_literal(mode_node)
+        if mode is None and len(args) == 1 and receiver is not None:
+            maybe = _str_literal(args[0])
+            if maybe and maybe.replace("b", "").replace("t", "") in (
+                    "r", "w", "a", "x", "r+", "w+", "a+",
+                    "rb", "wb", "ab", "xb", "rb+", "wb+", "ab+"):
+                mode, path_node = maybe, receiver
+
+        target_text = " ".join((_node_text(path_node), _node_text(receiver), dotted))
+        if mode is None:
+            # 模式来自变量：只对 dataset.open / *.ds.open 这种明确的写入口保守拒绝。
+            if len(args) >= 2 and _str_literal(args[1]) is None and (
+                    "dataset" in target_text.lower() or "kds" in target_text.lower()):
+                add(node, "open_mode_unknown",
+                    "dataset.open 的 mode 不是字面量，无法确认是只读还是写；"
+                    "写模式会就地改写 .ds",
+                    _DATASET_GUARD_FIX_READ)
+            continue
+        if not any(ch in mode for ch in _DS_WRITE_MODE_CHARS):
+            continue  # 只读（r / rb）：一律放行
+        if _mentions_dataset(target_text):
+            add(node, "open_write",
+                f"以 \"{mode}\" 模式打开疑似 .ds 的路径：写模式会截断/就地改写数据集",
+                _DATASET_GUARD_FIX_READ)
+        elif "dataset" in target_text.lower() or "kds" in target_text.lower():
+            add(node, "open_write",
+                f"以 \"{mode}\" 模式打开数据集（路径不是字面量 .ds，但对象是数据集模块）："
+                "写模式会截断/就地改写数据集",
+                _DATASET_GUARD_FIX_READ)
+
+    return {"violations": violations, "parsed": True, "fallback": ""}
+
+
+def _dataset_guard_message(guard: dict) -> str:
+    """把拦截结果写成模型/用户都能直接照做的说明。"""
+    lines = [f"[数据集写入拦截] 脚本里有 {len(guard['violations'])} 处会就地破坏 .ds 的"
+             "写操作，已拒绝执行（本次一行代码都没跑，文件未被触碰）。"]
+    for v in guard["violations"][:8]:
+        where = f"第 {v['line']} 行" if v["line"] else "疑似写法"
+        lines.append(f"  {where}: {v['code']}")
+        lines.append(f"    为什么不行: {v['why']}")
+        lines.append(f"    正确写法: {v['fix']}")
+    if len(guard["violations"]) > 8:
+        lines.append(f"  ……另有 {len(guard['violations']) - 8} 处同类写法")
+    lines.append("事故原文（真实报错）：RuntimeError: Failed to create a new local control "
+                 "file for \"...\": The header of the VM file is dirty.  It is possible "
+                 "the file was not saved properly.")
+    lines.append("正确做法（任选其一）：1) 只读取数 dataset.open(path) + block.to_dataframe()；"
+                 "2) 写到新路径（带时间戳）；3) 确实要整体重建同一文件用 "
+                 "dataset.open(path, \"w\")（先 os.remove 再 create，不是就地覆盖文件头）；"
+                 "4) 已确认风险：本次调用带参数 allow_dataset_overwrite=True"
+                 "（执行前会自动备份同名 .ds）。")
+    lines.append(_DATASET_GUARD_HINT)
+    return "\n".join(lines)
+
+
+def _dataset_guard_backups(code: str) -> list[dict]:
+    """放行前给脚本里出现的、真实存在的 .ds 字面量路径各做一份时间戳备份。
+
+    只认字面量（含 f-string 里的常量片段），因此拼出来的路径不会被备份 ——
+    这是已知局限，结果里会如实返回 ``backed_up`` 列表，不做无声保证。
+    """
+    import ast
+
+    out: list[dict] = []
+    try:
+        tree = compile(code, "<ads_agent-guard>", "exec", ast.PyCF_ONLY_AST)
+    except SyntaxError:
+        return out
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    seen = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+            continue
+        text = node.value.strip()
+        if not text.lower().endswith(".ds") or any(ch in text for ch in "*?"):
+            continue
+        path = os.path.abspath(text)
+        if path in seen:
+            continue
+        seen.add(path)
+        if not os.path.isfile(path):
+            continue
+        backup = f"{path}.bak-{stamp}"
+        try:
+            shutil.copy2(path, backup)
+            out.append({"path": path, "backup": backup})
+        except Exception as e:  # noqa: BLE001 — 备份失败也要如实说，不能静默
+            out.append({"path": path, "error": f"{type(e).__name__}: {e}"})
+    return out
+
+
 def run_python(args: dict, ctx=None) -> dict:
     """在 ADS 主线程里执行短 Python 脚本（**无法中途安全中断**）。
 
@@ -8532,6 +9196,27 @@ def run_python(args: dict, ctx=None) -> dict:
         return {"stdout": "(未执行：本轮已请求停止，脚本未开始运行)\n",
                 "ok": False, "cancelled": True, "cancel_boundary": "before_exec",
                 "error": "本轮已请求停止，脚本未开始执行（未触碰 ADS 数据库）。"}
+
+    # 破坏性数据集写操作：exec 之前静态过一遍。放在这里（而不是 env 建好之后）
+    # 是为了确保被拒绝的脚本连 _PY_ENV 都不碰 —— 零副作用。
+    allow_overwrite = bool(args.get("allow_dataset_overwrite"))
+    guard = dataset_write_guard(code)
+    backups: list[dict] = []
+    if guard["violations"]:
+        if not allow_overwrite:
+            return {
+                "stdout": "",
+                "ok": False,
+                "blocked": "dataset_write_guard",
+                "error": _dataset_guard_message(guard),
+                "violations": guard["violations"],
+                "guard": {"parsed": guard["parsed"],
+                          "fallback": guard.get("fallback", ""),
+                          "note": _DATASET_GUARD_HINT},
+                "hint": "确认要覆盖时，带参数 allow_dataset_overwrite=True 重发本次调用；"
+                        "执行前会自动备份脚本里出现的 .ds 字面量路径。",
+            }
+        backups = _dataset_guard_backups(code)
 
     buf = io.StringIO()
     env = _python_env()
@@ -8568,6 +9253,13 @@ def run_python(args: dict, ctx=None) -> dict:
                 "run_compute（独立计算进程，可取消、可超时回收）。\n")
     result = {"stdout": out, "ok": False if failure else True,
               "elapsed_s": round(elapsed_s, 3)}
+    if backups:
+        # 放行前做了备份：如实回报路径（备份失败也报 error，不静默）。
+        result["dataset_backups"] = backups
+        done = [b["backup"] for b in backups if "backup" in b]
+        if done:
+            out += "\n[数据集备份] 覆盖前已备份：" + "；".join(done) + "\n"
+            result["stdout"] = out
     if cancelled_during:
         result["cancelled"] = True
         result["cancel_boundary"] = "after_exec"

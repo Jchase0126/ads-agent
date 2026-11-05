@@ -355,6 +355,53 @@ def test_auto_layout_fallback_without_ports():
     eq(placed["A"]["y"], 0, "无端口时最长链也应落在 y=0")
 
 
+def test_layout_diag_reports_main_fallback():
+    """降级必须可见：没有端口时得说清"主干是按最长链排的"，不能只排不吭声。
+
+    2026-11-05：过去这些出口只 print 到 stderr 或完全静默，用户看到图变乱
+    也拿不到可执行解释；现在通过 diag 通道回传给 build_schematic 的
+    layout_report，再由 SSE 的 tool_result.notes 送到面板。
+    """
+    instances = [
+        {"master": "ads_tlines:MLIN", "name": "A"},
+        {"master": "ads_tlines:MLIN", "name": "B"},
+    ]
+    conns = [{"a": ["A", 2], "b": ["B", 1]}]
+    diag = {}
+    placed = ads_ops.auto_layout_positions(instances, conns, None, diag=diag)
+    codes = [d["code"] for d in diag.get("degradations") or []]
+    eq(codes, ["main_fallback"], "无端口要报主干降级")
+    detail = diag["degradations"][0]["detail"]
+    contains(detail, "没有端口符号", "要说清缺什么")
+    contains(detail, "输入端口", "要给出怎么改")
+    # 诊断通道绝不能影响坐标：同输入下带 diag 与不带 diag 必须完全一致
+    eq(placed, ads_ops.auto_layout_positions(instances, conns, None),
+       "带 diag 与不带 diag 的落位必须一致")
+
+
+def test_layout_diag_is_zero_cost_by_default():
+    """不传 diag 时不产生任何额外结构（52 处存量调用不受影响）。"""
+    instances = [{"master": "ads_tlines:MLIN", "name": "A"},
+                 {"master": "ads_tlines:MLIN", "name": "B"}]
+    conns = [{"a": ["A", 2], "b": ["B", 1]}]
+    placed = ads_ops.auto_layout_positions(instances, conns)
+    ok(all(set(v) <= {"x", "y", "angle", "annot"} for v in placed.values()),
+       "返回值结构不变（仍是 name -> 坐标字典）")
+    diag = {}
+    ads_ops.auto_layout_positions(instances, conns, None, diag=diag)
+    ok(isinstance(diag.get("degradations"), list), "显式传 diag 才有 degradations")
+
+
+def test_layout_diag_dedupes_repeated_exits():
+    """同一出口每轮/每件都触发（标注避让 4 轮 × N 个元件），去重后才是"哪几类"。"""
+    instances, conns = _nway_spec(5)
+    diag = {}
+    ads_ops.auto_layout_positions(instances, conns, None, diag=diag)
+    codes = [d["code"] for d in diag.get("degradations") or []]
+    eq(len(codes), len(set(codes)), "同一出口只记一条")
+    ok(codes.count("main_fallback") <= 1, "主干降级不重复")
+
+
 # ---------------------------------------------------------------------------
 # 对称一分二（威尔金森 ML 类：导线直接搭 T，无 MTEE）
 # 2026-09-28 用户点名：一分二应对称、关于主干行（X 轴）镜像，旧通用布局
