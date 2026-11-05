@@ -125,6 +125,8 @@ CASES = [
     ("test_dds_suggest.py", "DDS 版式推荐：变量分类 / 候选表达式 / 模板选型 / 规格可直接渲染", "logic", False),
     ("test_build_data_display_tool.py", "DDS 对话工具：schema 形状 / 本地工具不分派 / 参数校验 / 规格拼装", "logic", False),
     ("test_dds_endpoints.py", "DDS HTTP 端点：/dds/suggest 与 /dds/render 的校验 / 分发 / 状态码", "logic", False),
+    ("test_dds_open.py", "DDS 真窗口打开：路径校验 / exec_python 桥 / startfile 兜底 / 全程 fail-soft", "logic", False),
+    ("test_dds_result_entry.py", "结果页「生成数据展示」入口：无数据集禁用 / 预填自动推荐 / 缺省行为不变", "qt", True),
     # ---------------- qt ----------------
     ("test_project_isolation.py", "项目会话隔离 / 如实报告仿真行为", "qt", True),
     ("test_design_isolation.py", "设计结果页：项目隔离与重启恢复", "qt", True),

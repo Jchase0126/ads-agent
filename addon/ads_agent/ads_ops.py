@@ -53,6 +53,7 @@ import rf_audit  # 射频物理审查的纯计算层（同为本地模块，可�
 import model_deps  # 模型依赖指纹：本次仿真到底吃了哪些模型文件（纯计算层）
 import model_ops  # 原厂模型包的挂接/只读浏览/可用性验证（转发到 model_ops 的实现）
 import netlist_check  # 网表引脚划分核对（build_schematic 的网表门禁）
+import dds_open  # 在真 DDS 窗口打开 .dds（P3，契约 §14.1；顶层仅标准库，可离线）
 import geometry_policy  # 几何判定原语：规划/写入/复核三处共用的唯一实现
 import schematic_rules  # 建图规则登记表：规则号、阶段、严重级、关联关系
 
@@ -9758,6 +9759,9 @@ DISPATCH = {
     "design_fingerprint": design_fingerprint,
     # 从子电路原理图的编号端子生成真实 symbol 视图（器件模型库导入用）
     "create_component_symbol": create_component_symbol,
+    # 在真 DDS 窗口打开 .dds（P3，契约 §14.1）：exec_python 桥 → startfile
+    # 兜底，全部 fail-soft；keysight 在函数内延迟 import，离线可测
+    "open_data_display": dds_open.open_data_display,
 }
 
 # 原厂模型包工具：实现全在 model_ops（同一套 attach / 只读浏览 / 验证逻辑），

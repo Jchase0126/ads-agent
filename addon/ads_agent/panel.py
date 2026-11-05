@@ -1092,6 +1092,23 @@ def _auth_header() -> dict:
         return {}
 
 
+def _dds_post_json(path, payload, timeout):
+    """POST 到后端 /dds/* 接口并返回解析后的 dict（失败抛异常，由调用方兜底）。
+
+    面板自己的「数据展示」按钮与设计结果页的「生成数据展示」共用这一份：
+    dds_dialog / result_page 都刻意不 import panel（panel 反向 import 它们），
+    后端地址与回环令牌只能由面板注入，避免两处各抄一遍。
+    """
+    req = urllib.request.Request(
+        _backend_base() + path,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", **_auth_header()},
+        method="POST",
+    )
+    with _LOOPBACK.open(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
 def _safe_size(path: str) -> int:
     """读本地文件大小；读不到就返回 0（卡片会显示"大小未知"，不假装有）。"""
     try:
@@ -3745,17 +3762,7 @@ class AgentPanelWidget(QWidget):
         避免面板 ↔ 对话框互相 import）。"""
         import dds_dialog
 
-        def _post_json(path, payload, timeout):
-            req = urllib.request.Request(
-                _backend_base() + path,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json", **_auth_header()},
-                method="POST",
-            )
-            with _LOOPBACK.open(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-
-        dlg = dds_dialog.DdsDialog(self, post_json=_post_json)
+        dlg = dds_dialog.DdsDialog(self, post_json=_dds_post_json)
         dlg.exec()
 
     def _toggle_theme(self):
@@ -6383,6 +6390,7 @@ class AgentPanelWidget(QWidget):
                 on_resimulate=self._resimulate_job,
                 on_refresh=self._refresh_job,
                 on_export_full=self._export_full_data,
+                post_json=_dds_post_json,
             )
         if entry.get("kind") == "attachment":
             row = AttachmentRow(entry, self._pal(), self._attachment_actions(),

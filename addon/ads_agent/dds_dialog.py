@@ -30,6 +30,19 @@ from PySide6.QtWidgets import (
 import uiscale as U
 
 
+def _open_in_dds(path):
+    """让真 DDS 窗口打开 ``path``（P3 §14.1 的 dds_open，两级策略、fail-soft）。
+
+    延迟 import：dds_open 是 P3 才落盘的模块，缺它不应该连带本对话框起不来。
+    """
+    try:
+        import dds_open
+    except ImportError as e:  # pragma: no cover — 只有发布包缺文件才会走到
+        return {"ok": False,
+                "reason": f"当前版本没有 dds_open 模块，无法在 DDS 中打开：{e}"}
+    return dds_open.open_data_display({"dds_path": path})
+
+
 class _SuggestWorker(QObject):
     """后台线程：推荐 + 渲染共用，一次只跑一件事。"""
 
@@ -53,7 +66,7 @@ class _SuggestWorker(QObject):
 class DdsDialog(QDialog):
     """数据展示窗口生成：dataset → 推荐 → 可编辑规格 → 生成 .dds。"""
 
-    def __init__(self, parent=None, post_json=None):
+    def __init__(self, parent=None, post_json=None, autofill_dataset=None):
         super().__init__(parent)
         self._post_json = post_json  # (path, payload, timeout) -> dict
         inherited = getattr(parent, "_pal", None)
@@ -65,6 +78,8 @@ class DdsDialog(QDialog):
         self.resize(U.px(640), U.px(560))
         self._suggest_worker = None
         self._render_worker = None
+        self._open_worker = None
+        self._last_dds_path = ""
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(U.px(18), U.px(18), U.px(18), U.px(18))
@@ -118,6 +133,24 @@ class DdsDialog(QDialog):
         self.open_btn.setVisible(False)
         self.open_btn.clicked.connect(self._open_folder)
         lay.addWidget(self.open_btn)
+
+        # P3 §14.2：生成成功后可直接在真 DDS 窗口里打开（dds_open 两级策略，
+        # fail-soft）。模块缺失时按钮点下去也只给提示，不影响本对话框其余功能。
+        self.open_dds_btn = QPushButton("在 DDS 窗口中打开")
+        self.open_dds_btn.setVisible(False)
+        self.open_dds_btn.setToolTip(
+            "优先用 ADS 进程内桥打开；不可用时退回 Windows 文件关联")
+        self.open_dds_btn.clicked.connect(self._on_open_dds)
+        lay.addWidget(self.open_dds_btn)
+
+        # 设计结果页入口（P3）：把该结果自己的 .ds 带进来并自动取一次推荐。
+        # 不传（默认 None）时行为与从前完全一致：输入框为空、不发任何请求。
+        self.autofill_dataset = (str(autofill_dataset).strip()
+                                 if autofill_dataset else "")
+        if self.autofill_dataset:
+            self.dataset_edit.setText(self.autofill_dataset)
+            if callable(self._post_json):
+                self._on_suggest()
 
     # ---- actions --------------------------------------------------------
 
@@ -202,6 +235,7 @@ class DdsDialog(QDialog):
             self._show_result(text, False)
             return
         dds_path = str(data.get("dds_path") or "")
+        self._last_dds_path = dds_path
         text = f"已生成：{dds_path}"
         notes = data.get("notes") or []
         degraded = data.get("degraded") or []
@@ -211,6 +245,29 @@ class DdsDialog(QDialog):
             text += "\n" + "\n".join(extra)
         self._show_result(text, True)
         self.open_btn.setVisible(bool(dds_path))
+        self.open_dds_btn.setVisible(bool(dds_path))
+
+    def _on_open_dds(self):
+        """在真 DDS 窗口打开刚生成的 .dds（后台线程：exec_python 桥可能慢）。"""
+        if self._open_worker is not None or not self._last_dds_path:
+            return
+        self._show_result("正在让 DDS 打开该文件…", False)
+        self._open_worker = _SuggestWorker(
+            "open", lambda: _open_in_dds(self._last_dds_path), self)
+        self._open_worker.done.connect(self._on_open_dds_done)
+        self._open_worker.start()
+
+    def _on_open_dds_done(self, kind, payload):
+        self._open_worker = None
+        if not payload.get("ok"):
+            self._show_result(f"打开失败：{payload.get('error')}", False)
+            return
+        res = payload.get("data") or {}
+        if res.get("ok"):
+            how = "进程内桥" if res.get("how") == "exec_python" else "文件关联"
+            self._show_result(f"已在 DDS 中打开（{how}）：{self._last_dds_path}", True)
+        else:
+            self._show_result(str(res.get("reason") or "打开失败"), False)
 
     # ---- helpers --------------------------------------------------------
 

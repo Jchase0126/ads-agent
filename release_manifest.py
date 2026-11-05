@@ -91,6 +91,7 @@ ADDON_FILES = [
     "dds_templates.json",  # 79 个 ADS 原生 .ddt 的形状与可用性注册表（生成物）
     "dds_suggest.py",    # 变量分类 / 候选表达式 / 模板选型：把"数据里有什么"变成"能画什么"
     "dds_dialog.py",     # 面板「数据展示」按钮的对话框：选 .ds → 推荐 → 生成 .dds
+    "dds_open.py",       # 在真 DDS 窗口打开 .dds（exec_python 桥 → startfile 兜底）
     "feedbackbridge.py", # 按文件路径加载后端 feedback，写面板心跳（卡死检测信号）
     "geometry_policy.py",  # 几何判定原语：ads_ops 顶层 import，规划/写入/复核共用
     "mdplain.py",        # 面板用的极简 Markdown

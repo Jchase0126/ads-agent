@@ -551,7 +551,7 @@ class ResultPageRow(QWidget):
 
     def __init__(self, job: dict, pal: dict, on_open_schematic=None,
                  on_resimulate=None, on_refresh=None, parent=None,
-                 on_export_full=None):
+                 on_export_full=None, post_json=None):
         super().__init__(parent)
         self._job = job or {}
         self._pal = pal
@@ -559,6 +559,13 @@ class ResultPageRow(QWidget):
         self._on_resim = on_resimulate
         self._on_refresh = on_refresh
         self._on_export_full = on_export_full
+        # 「生成数据展示」用：由面板注入的 POST 能力（本模块刻意不碰网络，
+        # 后端地址与回环令牌都在 panel 手里，见 dds_dialog 的注入约定）。
+        self._post_json = post_json
+        # 结果页把数据集记在 artifacts 里；老任务只有 dataset_path，一并认。
+        _art = self._job.get("artifacts") or {}
+        self._dataset_source = (_art.get("dataset_source")
+                                or _art.get("dataset_path") or "")
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(U.P("xl"), U.P("sm"), U.P("xl"), U.P("sm"))
@@ -858,6 +865,18 @@ class ResultPageRow(QWidget):
         self.resim_btn.setToolTip("按当前指标与设计引用重新生成网表并仿真")
         self.resim_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.resim_btn.clicked.connect(lambda: self._emit(self._on_resim))
+
+        # 生成数据展示（P3，契约 §14.2）：数据源是本结果自己的 .ds。
+        # 没有数据集的结果页点了也只能报错，所以直接置灰并把原因写在 tooltip 里。
+        self.display_btn = QPushButton("生成数据展示")
+        self.display_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        if self._dataset_source:
+            self.display_btn.setToolTip(
+                "用本结果的数据集生成 ADS 数据展示窗口（.dds）")
+            self.display_btn.clicked.connect(self._open_display_dialog)
+        else:
+            self.display_btn.setToolTip("该结果没有关联数据集，无法生成数据展示")
+            self.display_btn.setEnabled(False)
         lay.addLayout(row)
         self._layout_actions(True, U.px(330))
 
@@ -873,8 +892,10 @@ class ResultPageRow(QWidget):
             self.footer_actions.addWidget(self.points_btn, 0, 0, 1, columns)
             self.footer_actions.addWidget(self.refresh_btn, 1, 0)
             self.footer_actions.addWidget(self.resim_btn, 2 if columns == 1 else 1, 0 if columns == 1 else 1)
+            self.footer_actions.addWidget(self.display_btn, 3 if columns == 1 else 2, 0, 1, columns)
         else:
-            for column, button in enumerate((self.points_btn, self.refresh_btn, self.resim_btn)):
+            for column, button in enumerate((self.points_btn, self.refresh_btn,
+                                             self.resim_btn, self.display_btn)):
                 self.footer_actions.addWidget(button, 0, column)
 
     def _apply_style(self):
@@ -886,7 +907,8 @@ class ResultPageRow(QWidget):
             + U.font_css()
         )
         self.title.setStyleSheet(f"color:{pal['text']}; font-size:{U.fs('title')}px;font-weight:bold;")
-        for btn in (self.open_btn, self.points_btn, self.refresh_btn, self.resim_btn):
+        for btn in (self.open_btn, self.points_btn, self.refresh_btn,
+                    self.resim_btn, self.display_btn):
             btn.setStyleSheet(U.action_css(pal, primary=btn is self.points_btn))
         for label in self.card.findChildren(QLabel):
             label.setTextFormat(Qt.TextFormat.PlainText)
@@ -904,6 +926,22 @@ class ResultPageRow(QWidget):
     def _show_points(self):
         dlg = PointsDialog(self._job, self,
                            on_export_full=self._on_export_full, pal=self._pal)
+        dlg.exec()
+
+    def _open_display_dialog(self):
+        """「生成数据展示」（P3，契约 §14.2）：用本结果的数据集预填对话框，
+        并让对话框自动取一次推荐（用户不用再手选数据集）。
+
+        dds_dialog 刻意不 import panel（避免互相 import），后端地址/鉴权由
+        面板注入的 ``post_json`` 提供；这里只负责把数据源传进去。
+        """
+        dataset = self._dataset_source
+        if not dataset:
+            return
+        import dds_dialog
+
+        dlg = dds_dialog.DdsDialog(self, post_json=self._post_json,
+                                   autofill_dataset=dataset)
         dlg.exec()
 
     def set_busy(self, busy: bool, text: str = ""):
