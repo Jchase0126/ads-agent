@@ -29,10 +29,8 @@ ADS 启动时会读 ``<ADS安装目录>\\config\\eesof_addons.xml``，里面每�
 
 **为什么不用官方的 ``add_user_addon``**：那是 ``keysight.ads.de.app`` 里的接口，
 底层依赖编译进 ADS 主程序的 ``_pde_app`` 模块 —— 实测在 ADS 进程外调用必然失败
-（详见 ``addon/ads_agent/registration.py`` 的注释与 ``tests/probes/Z_user_addon_api.py``
-的实机输出）。安装器必须能在"ADS 没运行"的时候工作，所以注册只能是写文件。
-官方接口则在**条件成立的地方**照用：ADS 菜单 ▸ Tools ▸ ADS Agent ▸ 注册状态…
-（``addon/ads_agent/registration.py``）。
+（详见 ``tests/probes/Z_user_addon_api.py`` 的实机输出）。安装器必须能在
+"ADS 没运行"的时候工作，所以注册只能是写文件。
 
 ## 写文件的规矩
 
@@ -450,51 +448,62 @@ def verify_deployed(target, note=None):
     import release_manifest as manifest
 
     problems = []
-    addon_dir = os.path.join(target, "addon", "ads_agent")
-    if not os.path.isdir(addon_dir):
-        return ["安装目录缺少 addon/ads_agent：%s" % addon_dir]
 
-    declared = [n for n in manifest.ADDON_FILES if n.endswith(".py")]
-    declared_stems = {n[:-3] for n in declared}
+    def _check_pkg_dir(label, pkg_dir, file_list, include_init=False):
+        if not os.path.isdir(pkg_dir):
+            problems.append("安装目录缺少 %s：%s" % (label, pkg_dir))
+            return 0
+        declared = [n for n in file_list if n.endswith(".py")]
+        declared_stems = {n[:-3] for n in declared}
 
-    # 1) 清单登记的文件必须都在
-    for name in declared:
-        if not os.path.isfile(os.path.join(addon_dir, name)):
-            problems.append("缺少清单登记模块 %s" % name)
+        # 1) 清单登记的文件必须都在
+        for name in declared:
+            if not os.path.isfile(os.path.join(pkg_dir, name)):
+                problems.append("缺少清单登记模块 %s/%s" % (label, name))
 
-    # 2) 磁盘上每个模块的本地 import 都必须落在清单内
-    on_disk = {fn[:-3] for fn in os.listdir(addon_dir)
-               if fn.endswith(".py") and not fn.startswith("__")}
-    on_disk.add("__init__")
-    for name in sorted(on_disk):
-        path = os.path.join(addon_dir, name + ".py")
-        try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                tree = ast.parse(fh.read(), filename=path)
-        except (OSError, SyntaxError) as e:
-            problems.append("%s.py 无法解析：%s: %s" % (name, type(e).__name__, e))
-            continue
-        for node in ast.walk(tree):
-            names = []
-            if isinstance(node, ast.Import):
-                names = [a.name.split(".")[0] for a in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                names = [node.module.split(".")[0]]
-            for nm in names:
-                # 只关心"确实存在于磁盘、但没被清单登记"的模块
-                if nm in on_disk and nm not in declared_stems:
-                    problems.append(
-                        "%s.py import 了未登记的本地模块 %s.py"
-                        "（分发时不会被复制，全新安装会 ImportError）"
-                        % (name, nm)
-                    )
+        # 2) 磁盘上每个模块的本地 import 都必须落在清单内
+        on_disk = {fn[:-3] for fn in os.listdir(pkg_dir)
+                   if fn.endswith(".py") and not fn.startswith("__")}
+        if include_init and os.path.isfile(os.path.join(pkg_dir, "__init__.py")):
+            on_disk.add("__init__")
+        for name in sorted(on_disk):
+            path = os.path.join(pkg_dir, name + ".py")
+            try:
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    tree = ast.parse(fh.read(), filename=path)
+            except (OSError, SyntaxError) as e:
+                problems.append("%s/%s.py 无法解析：%s: %s"
+                                % (label, name, type(e).__name__, e))
+                continue
+            for node in ast.walk(tree):
+                names = []
+                if isinstance(node, ast.Import):
+                    names = [a.name.split(".")[0] for a in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    names = [node.module.split(".")[0]]
+                for nm in names:
+                    # 只关心"确实存在于磁盘、但没被清单登记"的模块
+                    if nm in on_disk and nm not in declared_stems:
+                        problems.append(
+                            "%s/%s.py import 了未登记的本地模块 %s.py"
+                            "（分发时不会被复制，全新安装会 ImportError）"
+                            % (label, name, nm)
+                        )
+        return len(declared)
+
+    n_addon = _check_pkg_dir(
+        "addon/ads_agent", os.path.join(target, "addon", "ads_agent"),
+        manifest.ADDON_FILES, include_init=True)
+    n_backend = _check_pkg_dir(
+        "backend", os.path.join(target, "backend"),
+        manifest.BACKEND_FILES, include_init=False)
 
     if note is not None:
         if problems:
             note.append("自检发现 %d 个问题" % len(problems))
         else:
-            note.append("自检通过：清单登记 %d 个模块，全部就位"
-                        % len(declared))
+            note.append("自检通过：清单登记 %d 个插件模块 + %d 个后端模块，全部就位"
+                        % (n_addon, n_backend))
     return problems
 
 

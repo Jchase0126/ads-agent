@@ -17,7 +17,8 @@
 
 1. 白名单里的文件都在，且都不在排除规则里；
 2. 每个进包的 Python 文件能编译通过；
-3. **不含任何真实密钥** —— 先看配置文件字段，再扫疑似凭据串，命中就**拒绝打包**；
+3. **不含任何真实密钥** —— 先看配置文件字段，再按行扫疑似凭据串，命中就**拒绝打包**；
+   配置模板 config.example.ini 里的凭据键必须留空；
 4. 包里没有 config.ini / projects.json / design_jobs / logs / tests / __pycache__；
 5. 三级 --ads-dir 无关合格证：包内不含绝对路径硬编码（ADS / Anaconda）。
 
@@ -27,8 +28,10 @@
 from __future__ import annotations
 
 import argparse
+import configparser
 import hashlib
 import io
+import json
 import os
 import pkgutil
 import py_compile
@@ -63,9 +66,36 @@ HARDCODED_PATTERNS = [
 #: 疑似真实凭据：命中即拒绝打包（模板里的占位值不会命中）
 SECRET_PATTERNS = [
     re.compile(r"\bsk-[A-Za-z0-9]{16,}"),                    # OpenAI/DeepSeek 风格
-    re.compile(r"^\s*(api_key|token)\s*=\s*\S{12,}\s*$"),     # 配置里写死了值
     re.compile(r"Bearer\s+[A-Za-z0-9._-]{16,}"),
 ]
+
+#: 配置文件（.ini）里写死了凭据值。**必须按行匹配**：没有 MULTILINE 时 ^/$ 只贴
+#: 整个文件的头尾，只有"整个文件恰好是一行 token = …"才会命中，多行 ini 里的
+#: 令牌永远扫不到 —— 2026-11-30 config.example.ini 被写入了一个真实令牌，
+#: --check 却照样报"无密钥"，就是这个原因。
+INI_SECRET_PATTERN = re.compile(
+    r"^\s*[A-Za-z_-]*(?:api_key|token)\s*=\s*\S{12,}\s*$",
+    re.MULTILINE | re.IGNORECASE)
+
+#: 代码与文档里的凭据字面量：只认"引号包起来的整串"。`token = ensure_token()`
+#: 这类赋值不是密钥，不能套用配置文件的规则（会把十几处正常赋值误报）。
+#: 2026-11-30 独立复核补：大小写不敏感（API_KEY / EMBEDDED_UPLOAD_TOKEN 都拦）、
+#: 值字符集放宽到非空白（智谱风格的点分密钥、JWT 都能命中）。
+CODE_SECRET_PATTERN = re.compile(
+    r"""^\s*[A-Za-z_]*(?:api_key|token|secret|password)\s*=\s*"""
+    r"""["'][^"'\s]{12,}["']\s*$""", re.MULTILINE | re.IGNORECASE)
+
+#: 明知的"值不是密钥"的命中：公开旧默认令牌出现即语境告警，不是泄密。
+SECRET_ALLOWLIST = ("ads-agent-local-token",)
+
+#: 配置模板里必须留空的凭据键：留空时首启才会在本机生成随机令牌、由用户自己
+#: 填密钥。模板里只要带了值，所有安装就共用同一个公开凭据（见 ads_auth.py）。
+TEMPLATE_EMPTY_KEYS = (("ads", "token"), ("llm", "api_key"), ("feedback", "upload_token"))
+
+
+def _allowlisted_secret_hit(match: "re.Match") -> bool:
+    text = match.group(0)
+    return any(item in text for item in SECRET_ALLOWLIST)
 
 
 class BuildError(RuntimeError):
@@ -108,19 +138,85 @@ def check_compiles(files: list) -> list:
 def check_secrets(files: list) -> list:
     problems = []
     for rel, abs_path in files:
-        if not (rel.endswith(".py") or rel.endswith(".ini") or rel.endswith(".md")):
+        is_ini = rel.endswith(".ini")
+        is_md = rel.endswith(".md")
+        if not (is_ini or is_md or rel.endswith(".py")):
             continue
         try:
             body = open(abs_path, encoding="utf-8", errors="replace").read()
         except OSError:
             continue
-        for pattern in SECRET_PATTERNS:
+        # 配置文件按"键 = 值"扫；代码只认引号字面量；文档两样都扫
+        # （.md 里的 ini 片段是文档泄密的常见形态）。
+        if is_ini:
+            line_patterns = [INI_SECRET_PATTERN]
+        elif is_md:
+            line_patterns = [INI_SECRET_PATTERN, CODE_SECRET_PATTERN]
+        else:
+            line_patterns = [CODE_SECRET_PATTERN]
+        for pattern in SECRET_PATTERNS + line_patterns:
             hit = pattern.search(body)
-            if hit:
+            if hit and not _allowlisted_secret_hit(hit):
                 problems.append(
                     f"疑似真实凭据 {rel}: 命中 {pattern.pattern}（内容已隐藏）"
                 )
     return problems
+
+
+def template_credential_problems(body: str, label: str = "config.example.ini") -> list:
+    """配置模板里的凭据键必须留空（见 TEMPLATE_EMPTY_KEYS）。
+
+    按键名查而不是按行扫：值再短、行内再带注释，同样拦得住。``[llm] profiles``
+    里的每连接 api_key 也查（2026-11-30 独立复核：那是本应用存放密钥的合法位置，
+    模板里带了就等于随包分发）。
+    """
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read_string(body)
+    except (UnicodeDecodeError, configparser.Error) as e:
+        return [f"{label} 无法解析，无法确认模板里没有凭据：{e}"]
+    problems = []
+    for section, key in TEMPLATE_EMPTY_KEYS:
+        if parser.has_option(section, key) and (parser.get(section, key) or "").strip():
+            problems.append(f"{label} 的 [{section}] {key} 必须留空（模板里带了值）")
+    if parser.has_option("llm", "profiles"):
+        raw = (parser.get("llm", "profiles") or "").strip()
+        if raw:
+            try:
+                profiles = json.loads(raw)
+            except ValueError as e:
+                problems.append(f"{label} 的 [llm] profiles 不是合法 JSON，无法确认"
+                                f"里面没有密钥：{e}")
+            else:
+                if isinstance(profiles, dict):
+                    for name, conn in profiles.items():
+                        key = (conn or {}).get("api_key") if isinstance(conn, dict) else None
+                        if isinstance(key, str) and key.strip():
+                            problems.append(
+                                f"{label} 的 [llm] profiles 里连接 {name!r} 带了 api_key，"
+                                "必须留空（模板里带了值）")
+                else:
+                    problems.append(f"{label} 的 [llm] profiles 不是对象，无法确认"
+                                    "里面没有密钥")
+    return problems
+
+
+def check_config_template(app_root: str) -> list:
+    """仓库里的 config.example.ini 与 paths._MINIMAL_CONFIG：新装 config.ini 的两个来源，都不能带凭据。"""
+    out = []
+    path = os.path.join(app_root, "config.example.ini")
+    if os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                body = f.read()
+        except OSError as e:
+            out.append(f"config.example.ini 无法读取，无法确认模板里没有凭据：{e}")
+        else:
+            out += template_credential_problems(body)
+    minimal = getattr(paths, "_MINIMAL_CONFIG", "")
+    if minimal:
+        out += template_credential_problems(minimal, "backend/paths.py 的 _MINIMAL_CONFIG")
+    return out
 
 
 def check_hardcoded_paths(files: list) -> list:
@@ -538,6 +634,12 @@ def verify_zip(zip_path: str) -> list:
             compile(body, "install_addon.py", "exec")
         except SyntaxError as e:
             problems.append(f"成品包里的 install_addon.py 有语法错误：{e}")
+        # 成品包里的配置模板同样不能带凭据（与打包前的 check_config_template 同一口径）
+        tpl_name = f"{root}/config.example.ini"
+        if tpl_name in names:
+            problems += template_credential_problems(
+                zf.read(tpl_name).decode("utf-8", errors="replace"),
+                "成品包里的 config.example.ini")
     return problems
 
 
@@ -567,6 +669,7 @@ def main(argv=None) -> int:
     problems += check_manifest(ROOT)
     problems += check_compiles(files)
     problems += check_secrets(files)
+    problems += check_config_template(ROOT)
     problems += check_hardcoded_paths(files)
     problems += check_excluded_absent(files)
 
@@ -585,7 +688,7 @@ def main(argv=None) -> int:
             print(f"  x {item}")
         return 1
 
-    print("检查通过：清单完整 / 全部能编译 / 无密钥 / 无本机硬编码路径")
+    print("检查通过：清单完整 / 全部能编译 / 无密钥 / 模板凭据键留空 / 无本机硬编码路径")
 
     if args.check:
         print("--check 模式，不打包。")

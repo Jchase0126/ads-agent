@@ -60,3 +60,12 @@ probe_*.py
 *.bak_*
 /tests/de_sim.cfg
 /tests/hpeesofsim.cfg
+
+# 可选第三方本地扩展目录（按安装说明装在 %LOCALAPPDATA%\ADSAgent\，不入库）
+vendor/
+# 变更优化记录（仅本地回看与迭代，不入库）
+/变更优化记录/
+
+# 本地逆向参考 / 离线分析产物（不入库）
+_mcp_rev/
+/artifacts/
