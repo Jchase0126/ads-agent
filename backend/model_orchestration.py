@@ -1078,7 +1078,7 @@ def _resolve_extract_abs(workspace: str, rec: dict) -> str:
     if not (abs_path == norm_root or abs_path.startswith(norm_root + os.sep)):
         raise OrchestrationError(
             f"解压目录 {rel} 不在模型资产根目录内，已阻止继续。请重新上传该压缩包。")
-    if not os.path.isdir(abs_path):
+    if not os.path.isdir(model_store.filesystem_path(abs_path)):
         raise OrchestrationError(
             f"解压目录不存在：{rel}。工程可能已被移动或删除 —— 请重新上传该压缩包。")
     return abs_path
@@ -1090,7 +1090,7 @@ def _join_kit_root(extract_abs: str, kit_root: str) -> str:
     joined = os.path.normpath(os.path.join(extract_abs, kit_root))
     if not joined.startswith(os.path.normpath(extract_abs) + os.sep):
         raise OrchestrationError(f"套件根路径 {kit_root} 越出了解压目录，已阻止")
-    if not os.path.isdir(joined):
+    if not os.path.isdir(model_store.filesystem_path(joined)):
         raise OrchestrationError(f"套件根目录不存在：{kit_root}")
     return joined
 

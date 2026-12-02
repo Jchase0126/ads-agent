@@ -19,7 +19,7 @@ def valid_tokens(value):
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-#: normalize_reported() 的固定 7 键（docs/context-usage-spec.md §1.1）。
+#: normalize_reported() 的固定 7 键（docs/specs/context-usage-spec.md §1.1）。
 REPORTED_KEYS = ("prompt_tokens", "completion_tokens", "total_tokens",
                  "cache_hit_tokens", "cache_miss_tokens", "cached_tokens",
                  "reasoning_tokens")
@@ -124,7 +124,7 @@ def estimate_request(messages, tools=None):
     return total
 
 
-def usage(cfg, messages, tools=None, reported=None, generated_chars=0):
+def usage(cfg, messages, tools=None, reported=None, generated_chars=0, *, request_estimate=None):
     """上下文用量快照。
 
     老字段（model/max/unit/source/source_url/connection/used/estimated/basis/
@@ -137,8 +137,10 @@ def usage(cfg, messages, tools=None, reported=None, generated_chars=0):
     prompt = normalized["prompt_tokens"]
     completion = normalized["completion_tokens"]
     measured = valid_tokens(prompt) and valid_tokens(completion)
+    if not measured and request_estimate is None:
+        request_estimate = estimate_request(messages, tools)
     result.update(used=prompt + completion if measured else
-                  estimate_request(messages, tools) + math.ceil(generated_chars / 2),
+                  request_estimate + math.ceil(generated_chars / 2),
                   estimated=not measured,
                   basis="provider_usage" if measured else "token_estimate",
                   prompt_tokens=prompt if valid_tokens(prompt) else None,

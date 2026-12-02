@@ -54,6 +54,7 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
 
 from design_job import FREQ_UNITS, canonical_freq_unit, freq_scale
 
@@ -442,7 +443,8 @@ def evaluate(traces: dict, metrics: list, band: dict | None = None,
     band = band or {}
     notes: list = []
     options = options or {}
-    results = [_eval_one(traces, spec or {}, band, notes, available, options)
+    band_cache: dict = {}
+    results = [_eval_one(traces, spec or {}, band, notes, available, options, band_cache)
                for spec in (metrics or [])]
 
     # 模型条件门禁：**在给出判定之前**拦一道。模型的有效频段覆盖不到目标
@@ -534,7 +536,7 @@ def _block(result: dict, reason: str, extra: str = "") -> dict:
 
 
 def _eval_one(traces: dict, spec: dict, band: dict, notes: list,
-              available: list | None, options: dict) -> dict:
+              available: list | None, options: dict, band_cache: dict) -> dict:
     kind = spec.get("kind") or "min_in_band"
     expr = spec.get("expr") or ""
 
@@ -621,8 +623,12 @@ def _eval_one(traces: dict, spec: dict, band: dict, notes: list,
     dq = result["data_quality"]
 
     if kind in NEEDS_BAND:
-        idx = _band_indices(x, band, scale)
-        coverage = _band_coverage(x, idx, band, scale, quality)
+        key = (expr, scale)
+        if key not in band_cache:
+            indices = _band_indices(x, band, scale)
+            band_cache.clear()
+            band_cache[key] = (indices, _band_coverage(x, indices, band, scale, quality))
+        idx, coverage = band_cache[key]
         dq.update({
             "coverage": ("full" if (coverage["start_covered"] and coverage["stop_covered"])
                          else "partial" if idx else "none"),
@@ -750,7 +756,11 @@ def _eval_one(traces: dict, spec: dict, band: dict, notes: list,
             nonlocal best, clipped
             if not seg:
                 return
-            w, lo_w, hi_w, clip = _run_width(seg, pairs, threshold)
+            # A one-element tuple sorts before every pair at the same frequency,
+            # preserving the first match when a sweep contains duplicate points.
+            i0 = bisect_left(pairs, (seg[0][0],))
+            i1 = bisect_left(pairs, (seg[-1][0],))
+            w, lo_w, hi_w, clip = _run_width(pairs, i0, i1, threshold)
             intervals.append({"width": w, "start_hz": lo_w * scale,
                               "stop_hz": hi_w * scale, "clipped": clip})
             clipped = clipped or clip
@@ -825,7 +835,7 @@ def _eval_one(traces: dict, spec: dict, band: dict, notes: list,
             result["actual"] = y[j]
             result["method"] = "grid_hit（频点精确采样）"
         elif str(spec.get("interp") or options.get("interp") or "").lower() in ("linear", "interp"):
-            result["actual"] = _interp_y(x, y, want)
+            result["actual"] = _interp_y(x, y, want, j)
             result["method"] = "linear_interp（相邻点线性插值）"
             result["exact"] = False
         else:
@@ -851,9 +861,8 @@ def _eval_one(traces: dict, spec: dict, band: dict, notes: list,
     return result
 
 
-def _interp_y(x: list, y: list, want: float):
+def _interp_y(x: list, y: list, want: float, j: int):
     """want 处的线性插值；want 落在两点之间时按比例取值。"""
-    j = min(range(len(x)), key=lambda i: abs(x[i] - want))
     if abs(x[j] - want) <= 1e-15:
         return y[j]
     if j > 0 and x[j] > want:
@@ -868,27 +877,22 @@ def _interp_y(x: list, y: list, want: float):
     return y0 + (y1 - y0) * t
 
 
-def _run_width(run: list, pairs: list, threshold: float):
+def _run_width(pairs: list, i0: int, i1: int, threshold: float):
     """一段连续满足阈值的宽度；两端与相邻不满足点做线性插值求交点。
 
     返回 (width, start_x, stop_x, clipped)。数据端点处不外推 —— 宽度顶到
     数据边界时 clipped=True，由调用方标注"可能被截断"。
     """
-    xs = [p[0] for p in pairs]
-    lo_x, hi_x = run[0][0], run[-1][0]
-    clip_lo = clip_hi = False
-    i0 = xs.index(lo_x) if lo_x in xs else 0
-    i1 = xs.index(hi_x) if hi_x in xs else len(xs) - 1
+    lo_x, lo_y = pairs[i0]
+    hi_x, hi_y = pairs[i1]
     if i0 > 0:
-        lo_x = _crossing(xs[i0 - 1], xs[i0], pairs[i0 - 1][1], pairs[i0][1], threshold)
-    else:
-        clip_lo = True
-    if i1 < len(xs) - 1:
-        hi_x = _crossing(xs[i1], xs[i1 + 1], pairs[i1][1], pairs[i1 + 1][1], threshold)
-    else:
-        clip_hi = True
+        prev_x, prev_y = pairs[i0 - 1]
+        lo_x = _crossing(prev_x, lo_x, prev_y, lo_y, threshold)
+    if i1 < len(pairs) - 1:
+        next_x, next_y = pairs[i1 + 1]
+        hi_x = _crossing(hi_x, next_x, hi_y, next_y, threshold)
     width = max(hi_x - lo_x, 0.0)
-    return width, lo_x, hi_x, (clip_lo or clip_hi)
+    return width, lo_x, hi_x, (i0 == 0 or i1 == len(pairs) - 1)
 
 
 def _crossing(x0, x1, y0, y1, threshold: float) -> float:

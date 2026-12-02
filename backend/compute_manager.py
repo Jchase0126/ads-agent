@@ -56,6 +56,10 @@ _FINAL_WAIT_S = 10.0                # taskkill 后的最终回收等待
 _CREATE_NO_WINDOW = 0x08000000      # Windows CREATE_NO_WINDOW
 _POLL_INTERVAL_S = 0.05             # 有界轮询步长
 _REQUIRED_MODULES = ("numpy", "scipy")
+# 2026-11-27（F3）：_live_phase 按 job 目录缓存 (mtime_ns, size)->phase 的
+# 容量上限。job 目录清理时主动 pop（entry 用完即弃），超过上限丢最旧的，
+# 防止超长生命周期后端里 job_id 无限累积导致泄漏。
+_PHASE_STAT_CACHE_MAX = 256
 
 
 class ComputeError(Exception):
@@ -106,7 +110,7 @@ def _probe_dependencies(python_executable, required=_REQUIRED_MODULES,
 def _atomic_write_json(path: str, data) -> None:
     tmp = f"{path}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False)
+        json.dump(data, f, ensure_ascii=False, allow_nan=False)
         f.flush()
         os.fsync(f.fileno())
     for attempt in range(10):
@@ -177,11 +181,22 @@ class ComputeManager:
         self._probe_cache = None    # (missing_list, ts)
         self._stopping = set()      # 正处于取消/回收升级流程的 job_id
         self._killed = set()        # 已被管理器强制终止的 job_id（终态归属用）
+        # 2026-11-27（F3）：_live_phase 的 stat 门控缓存，job 目录 ->
+        # ((mtime_ns, size), phase)。dict 操作受 GIL 保护，_live_phase 在锁外
+        # 调用，不需要额外加锁。
+        self._phase_stat_cache = {}
 
         self._sweep_stale_jobs()
         self._dispatcher_thread = threading.Thread(
             target=self._dispatch_loop, name="compute-dispatcher", daemon=True)
         self._dispatcher_thread.start()
+        # 2026-11-27（F4）：探测缓存过期后的首个 submit 会在关键路径同步承担
+        # 100-300ms 子进程探测（timeout 上限 60s）。init 起一个 daemon 线程
+        # 提前预热 _probe_cache，submit 校验语义一字不动（仍校验通过才入队）。
+        # daemon=True：进程退出不被它阻塞；与首个 submit 并发时最多重复探测
+        # 一次（幂等且都会写同一缓存），无正确性影响。
+        threading.Thread(target=self._preheat_probe_cache,
+                         name="compute-probe-preheat", daemon=True).start()
 
     # -- 只读属性 -----------------------------------------------------------
 
@@ -225,10 +240,22 @@ class ComputeManager:
             self._probe_cache = (missing, now)
         return missing
 
+    def _preheat_probe_cache(self) -> None:
+        """后台预热依赖探测缓存（2026-11-27 F4）。
+
+        与 submit 完全同一条 _probe_env() 路径，只是提前到 init 时跑。失败
+        必须静默：失败结果从不写缓存（与 _probe_env 语义一致），下一个
+        submit 仍会真实探测并把错误如实抛给调用方。
+        """
+        try:
+            self._probe_env()
+        except Exception:  # noqa: BLE001 - 预热只求提前，失败交给 submit 兜底
+            pass
+
     def _clamp_timeout(self, timeout_s) -> float:
         try:
             t = float(timeout_s)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return self._default_timeout_s
         if not math.isfinite(t) or t <= 0:
             return self._default_timeout_s
@@ -286,19 +313,21 @@ class ComputeManager:
         try:
             os.makedirs(self.job_dir(job_id), exist_ok=True)
             _atomic_write_json(os.path.join(self.job_dir(job_id), "request.json"), req)
-        except OSError as exc:
+            missing = self._probe_env()
+            if missing:
+                raise ComputeEnvError(
+                    f"计算依赖缺失：{', '.join(missing)}；解释器：{self._python_exe}")
+        except (OSError, TypeError, ValueError, RecursionError, ComputeError) as exc:
             with self._lock:
-                self._records.pop(job_id, None)
-                self._pending_count = max(0, self._pending_count - 1)
+                self._pending_count -= 1
+                if rec["state"] == "queued":
+                    self._remove_job_dir(job_id)
+                    self._records.pop(job_id, None)
+                else:
+                    self._cleanup_job_dir(job_id)
+            if isinstance(exc, ComputeError):
+                raise
             raise ComputeError(f"写入作业请求失败：{exc}") from exc
-        missing = self._probe_env()
-        if missing:
-            with self._lock:
-                self._records.pop(job_id, None)
-                self._pending_count = max(0, self._pending_count - 1)
-            self._remove_job_dir(job_id)
-            raise ComputeEnvError(
-                f"计算依赖缺失：{', '.join(missing)}；解释器：{self._python_exe}")
         self._pending.put(job_id)   # 无界队列，不会失败
         return dict(rec)
 
@@ -671,7 +700,19 @@ class ComputeManager:
             else:
                 jdir = self.job_dir(job_id)
                 payload = self._read_result_payload(jdir)
-                tail, trunc = _tail_text(os.path.join(jdir, "log.txt"), _LOG_TAIL_LIMIT)
+                # 2026-11-27（F6）：worker 收尾时已把尾部 256KB 嵌入
+                # result.json（compute_worker._tail_text，含 rc=9 看门狗路径），
+                # 截断口径与本地 _tail_text 完全一致（尾部 ≤256KB 字节、
+                # utf-8 replace 解码、trunc = size > limit）。内嵌 tail 非空
+                # 即直接采用，省一次 256KB 文件读；缺失/为空（无 result.json
+                # 的崩溃路径、异常写坏）才回退读 log.txt。
+                embedded_tail = str(payload.get("stdout_tail") or "")
+                if embedded_tail:
+                    tail = embedded_tail
+                    trunc = bool(payload.get("stdout_truncated"))
+                else:
+                    tail, trunc = _tail_text(
+                        os.path.join(jdir, "log.txt"), _LOG_TAIL_LIMIT)
                 wstate = payload.get("state")
                 if wstate in TERMINAL_STATES:
                     state = wstate
@@ -709,6 +750,17 @@ class ComputeManager:
                 rec["error"] = error_text
                 rec["result"] = payload.get("result")
                 rec["partial"] = bool(payload.get("partial")) or trunc
+                # A forced kill or crash can occur before the worker writes its
+                # final payload. Recover the last atomically committed checkpoint.
+                if state != "succeeded" and rec["result"] is None:
+                    try:
+                        with open(os.path.join(jdir, "checkpoint.json"), encoding="utf-8") as f:
+                            checkpoint = json.load(f)
+                        if isinstance(checkpoint, dict) and "result" in checkpoint:
+                            rec["result"] = checkpoint["result"]
+                            rec["partial"] = True
+                    except (OSError, ValueError):
+                        pass
                 rec["stdout_tail"] = tail if tail else str(payload.get("stdout_tail") or "")
                 snapshot = dict(rec)
                 self._running = max(0, self._running - 1)
@@ -744,21 +796,43 @@ class ComputeManager:
 
     def _live_phase(self, jdir) -> str:
         path = os.path.join(jdir, "progress.jsonl")
+        # 2026-11-27（F3）：wait() 每 50ms 轮询一次 inspect → 运行态每次都会
+        # open+read progress.jsonl 尾部并 json parse，600s 作业 ≈ 1.2 万次读。
+        # 先 os.stat 做门控：(mtime_ns, size) 与上次一致说明文件没变，直接
+        # 复用缓存 phase；变了才重读。worker 只做追加写，两个属性必然同时
+        # 变化，作为指纹是可靠的。
         try:
-            size = os.path.getsize(path)
-            if size <= 0:
-                return ""
-            with open(path, "rb") as f:
-                f.seek(max(0, size - 4096))
-                data = f.read()
-            lines = [ln for ln in data.decode("utf-8", "replace").splitlines()
-                     if ln.strip()]
-            if not lines:
-                return ""
-            note = json.loads(lines[-1]).get("note")
-            return str(note) if note is not None else ""
-        except (OSError, ValueError):
+            st = os.stat(path)
+        except OSError:
             return ""
+        sig = (st.st_mtime_ns, st.st_size)
+        cached = self._phase_stat_cache.get(jdir)
+        if cached is not None and cached[0] == sig:
+            return cached[1]
+        try:
+            size = st.st_size
+            if size <= 0:
+                phase = ""
+            else:
+                with open(path, "rb") as f:
+                    f.seek(max(0, size - 4096))
+                    data = f.read()
+                lines = [ln for ln in data.decode("utf-8", "replace").splitlines()
+                         if ln.strip()]
+                if not lines:
+                    phase = ""
+                else:
+                    note = json.loads(lines[-1]).get("note")
+                    phase = str(note) if note is not None else ""
+        except (OSError, ValueError):
+            # 读失败（含末行写了一半的 json 残行）返回 ""；按当前指纹缓存。
+            # 指纹不变时重读也会得到同样结果，语义与逐次重读完全一致。
+            phase = ""
+        while len(self._phase_stat_cache) >= _PHASE_STAT_CACHE_MAX:
+            # dict 保持插入序：挤掉最早写入的条目，缓存规模有界。
+            self._phase_stat_cache.pop(next(iter(self._phase_stat_cache)), None)
+        self._phase_stat_cache[jdir] = (sig, phase)
+        return phase
 
     # -- 持久化与清理 ------------------------------------------------------------
 
@@ -774,6 +848,8 @@ class ComputeManager:
     def _cleanup_job_dir(self, job_id) -> None:
         """作业终态后清理临时产物；保留 state.json（终态标记 + result 摘要）。"""
         jdir = self.job_dir(job_id)
+        # 2026-11-27（F3）：progress.jsonl 已随目录清理，缓存条目用完即弃。
+        self._phase_stat_cache.pop(jdir, None)
         keep = {"state.json"}
         try:
             names = os.listdir(jdir)
@@ -799,6 +875,7 @@ class ComputeManager:
                         time.sleep(0.01 * (attempt + 1))
 
     def _remove_job_dir(self, job_id) -> None:
+        self._phase_stat_cache.pop(self.job_dir(job_id), None)  # F3：entry 用完即弃
         shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
 
     # -- 启动清扫 ------------------------------------------------------------------

@@ -674,7 +674,7 @@ def _resolve_native_kit_root(workspace: str, rec: dict) -> str:
     joined = os.path.normpath(os.path.join(extract_abs, kit))
     if not (joined == extract_abs or joined.startswith(extract_abs + os.sep)):
         return ""
-    if not os.path.isdir(joined):
+    if not os.path.isdir(model_store.filesystem_path(joined)):
         return ""
     return joined
 

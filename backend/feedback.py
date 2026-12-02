@@ -753,6 +753,20 @@ def read_heartbeat(name: str) -> dict:
         return {}
 
 
+def clear_heartbeat(name: str) -> bool:
+    """删掉一份心跳残档（幂等，不抛）。
+
+    "心跳陈旧 + 进程已不在"= 上一次运行的非正常退场，看门狗报告过一次后
+    就地清掉残档 —— 否则每 30s 的看守会拿着同一份孤儿心跳永远告警下去
+    （issue #5 实测：进程退出 25 小时后，日志仍在每 30s 刷一遍卡死告警）。
+    """
+    try:
+        os.unlink(_heartbeat_path(name))
+        return True
+    except OSError:
+        return False
+
+
 def check_stale(name: str, seconds, alive_grace: float = 30.0) -> dict:
     """心跳是否超时。返回 ``{"stale", "age", "pid", "alive"}``。
 

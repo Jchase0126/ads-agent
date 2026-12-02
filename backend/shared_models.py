@@ -73,19 +73,23 @@ def set_library_root(cfg: dict, root: str) -> dict:
 
 def _archive_path(root: str, record: dict) -> str:
     path = model_store._abs_from_rel(root, record.get("archive_relpath"))
-    if not path or not os.path.isfile(path):
+    if not path or not os.path.isfile(model_store.filesystem_path(path)):
         raise SharedModelError("模型包原始 ZIP 缺失，无法备份或导入。")
-    real_root = os.path.realpath(root)
-    real_path = os.path.realpath(path)
+    # Resolve both paths in the same namespace so long-path junctions are
+    # checked against the actual owning directory.
+    try:
+        real_root = os.path.realpath(model_store.filesystem_path(root, tree=True), strict=True)
+        real_path = os.path.realpath(model_store.filesystem_path(path, tree=True), strict=True)
+    except OSError as e:
+        raise SharedModelError("无法确认 ZIP 的实际存放位置。") from e
     try:
         if os.path.commonpath((real_root, real_path)) != real_root:
             raise SharedModelError("模型包清单中的 ZIP 路径越出了所属模型库目录。")
     except ValueError as e:
         raise SharedModelError("模型包 ZIP 与模型库目录不在同一文件系统路径下。") from e
-    path = real_path
-    if model_store.sha256_file(path) != str(record.get("sha256") or ""):
+    if model_store.sha256_file(real_path) != str(record.get("sha256") or ""):
         raise SharedModelError("模型包 ZIP 指纹与清单不一致，已停止复制。")
-    return path
+    return real_path
 
 
 def _archive_metadata(path: str, record: dict) -> tuple[str, dict]:
@@ -206,7 +210,7 @@ def _ensure_catalog(root: str, record: dict) -> dict:
 @contextmanager
 def _exclusive_catalog(root: str):
     """Fail closed on contention and keep long catalog scans from looking stale."""
-    os.makedirs(root, exist_ok=True)
+    os.makedirs(model_store.filesystem_path(root), exist_ok=True)
     lock = model_store.manifest_lock(root)
     if not lock.acquire():
         raise SharedModelError("共享模型库正在被其他进程更新，请稍后重试。")
@@ -215,7 +219,7 @@ def _exclusive_catalog(root: str):
     def heartbeat():
         while not stopped.wait(2):
             try:
-                os.utime(lock.path, None)
+                os.utime(model_store.filesystem_path(lock.path), None)
             except OSError:
                 return
 

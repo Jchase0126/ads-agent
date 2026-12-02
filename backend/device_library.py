@@ -56,6 +56,7 @@ import shutil
 import tempfile
 
 import model_store
+from model_store import filesystem_path
 import shared_models
 
 
@@ -177,39 +178,44 @@ def _revision_dir(root: str, device_id: str, model_id: str, revision_id: str) ->
 
 
 def _write_json(path: str, payload: dict) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd, temp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+    parent = filesystem_path(os.path.dirname(path))
+    os.makedirs(parent, exist_ok=True)
+    # 2026-11-28 mkstemp 目录恒走扩展路径：parent 在 248 阈值下会返回裸路径，
+    # 但临时文件名（tmp+8 随机+.tmp，约 15 字符）拼接后可能超过 260 MAX_PATH。
+    fd, temp = tempfile.mkstemp(dir=filesystem_path(parent, tree=True), suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(payload, stream, ensure_ascii=False, allow_nan=False, indent=1)
-        os.replace(temp, path)
+        os.replace(filesystem_path(temp), filesystem_path(path))
     finally:
-        if os.path.exists(temp):
+        if os.path.exists(filesystem_path(temp)):
             try:
-                os.unlink(temp)
+                os.unlink(filesystem_path(temp))
             except OSError:
                 pass
 
 
 def _write_bytes(path: str, payload: bytes) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd, temp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+    parent = filesystem_path(os.path.dirname(path))
+    os.makedirs(parent, exist_ok=True)
+    # 2026-11-28 同 _write_json：mkstemp 目录恒走扩展路径，避免 260 边界溢出。
+    fd, temp = tempfile.mkstemp(dir=filesystem_path(parent, tree=True), suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temp, path)
+        os.replace(filesystem_path(temp), filesystem_path(path))
     finally:
-        if os.path.exists(temp):
+        if os.path.exists(filesystem_path(temp)):
             try:
-                os.unlink(temp)
+                os.unlink(filesystem_path(temp))
             except OSError:
                 pass
 
 
 def _read_json(path: str) -> dict:
-    with open(path, encoding="utf-8") as stream:
+    with open(filesystem_path(path), encoding="utf-8") as stream:
         return json.load(stream)
 
 
@@ -220,7 +226,7 @@ def manifest_path(root: str, device_id: str, model_id: str, revision_id: str) ->
 
 def load_manifest(root: str, device_id: str, model_id: str, revision_id: str) -> dict:
     path = manifest_path(root, device_id, model_id, revision_id)
-    if not os.path.isfile(path):
+    if not os.path.isfile(filesystem_path(path)):
         raise DeviceLibraryError(f"器件模型库中没有该修订（{revision_id}）；清单不存在")
     return _read_json(path)
 
@@ -266,18 +272,18 @@ def load_index(root: str) -> dict:
 def rebuild_index(root: str) -> dict:
     """扫描 devices/*/…/revisions/*/manifest.json 重建轻量索引。"""
     entries = []
-    if os.path.isdir(root):
-        for device_id in sorted(os.listdir(root)):
+    if os.path.isdir(filesystem_path(root)):
+        for device_id in sorted(os.listdir(filesystem_path(root))):
             device_dir = os.path.join(root, device_id)
-            if not device_id.startswith("dev_") or not os.path.isdir(device_dir):
+            if not device_id.startswith("dev_") or not os.path.isdir(filesystem_path(device_dir)):
                 continue
-            for model_id in sorted(os.listdir(device_dir)):
+            for model_id in sorted(os.listdir(filesystem_path(device_dir))):
                 rev_root = os.path.join(device_dir, model_id, "revisions")
-                if not model_id.startswith("mdl_") or not os.path.isdir(rev_root):
+                if not model_id.startswith("mdl_") or not os.path.isdir(filesystem_path(rev_root)):
                     continue
-                for revision_id in sorted(os.listdir(rev_root)):
+                for revision_id in sorted(os.listdir(filesystem_path(rev_root))):
                     path = os.path.join(rev_root, revision_id, "manifest.json")
-                    if not os.path.isfile(path):
+                    if not os.path.isfile(filesystem_path(path)):
                         continue
                     try:
                         entries.append(_index_entry(_read_json(path)))
@@ -355,7 +361,7 @@ def publish_device_model(record: dict, *, vendor: str, part_number: str,
     """在共享库写锁内发布，避免并发同名操作破坏 revision / index 一致性。"""
     if not library_root:
         raise DeviceLibraryError("library_root 未解析")
-    os.makedirs(library_root, exist_ok=True)
+    os.makedirs(filesystem_path(library_root), exist_ok=True)
     lock = model_store.manifest_lock(library_root)
     if not lock.acquire(timeout=30):
         raise DeviceLibraryError("器件模型库正被其他进程更新，请稍后重试；本次未写入")
@@ -439,12 +445,12 @@ def _publish_device_model_locked(record: dict, *, vendor: str, part_number: str,
     manifest_rel = os.path.join("devices", device_id, model_id,
                                 "revisions", revision_id)
 
-    reused = os.path.isfile(os.path.join(final_dir, "manifest.json"))
+    reused = os.path.isfile(filesystem_path(os.path.join(final_dir, "manifest.json")))
     staging_dir = None
     if not reused:
         staging_root = os.path.join(root, ".staging")
-        os.makedirs(staging_root, exist_ok=True)
-        staging_dir = tempfile.mkdtemp(prefix="pub_", dir=staging_root)
+        os.makedirs(filesystem_path(staging_root), exist_ok=True)
+        staging_dir = tempfile.mkdtemp(prefix="pub_", dir=filesystem_path(staging_root))
         try:
             manifest = _build_manifest(
                 record, device_id, model_id, revision_id, vendor, part_number,
@@ -457,9 +463,9 @@ def _publish_device_model_locked(record: dict, *, vendor: str, part_number: str,
             # manifest.json 先落进暂存目录，随目录一起原子改名 —— 入库后的
             # 修订目录从第一刻起就是完整的（没有"目录在了但清单没到"的中间态）。
             _write_json(os.path.join(staging_dir, "manifest.json"), manifest)
-            os.makedirs(os.path.dirname(final_dir), exist_ok=True)
-            if os.path.exists(final_dir):
-                if os.path.isfile(os.path.join(final_dir, "manifest.json")):
+            os.makedirs(filesystem_path(os.path.dirname(final_dir)), exist_ok=True)
+            if os.path.exists(filesystem_path(final_dir)):
+                if os.path.isfile(filesystem_path(os.path.join(final_dir, "manifest.json"))):
                     reused = True          # 并发发布同内容：已有人入库
                 else:
                     # 残缺修订目录（历史中断 / 磁盘事故 / 杀进程遗留）：
@@ -467,16 +473,16 @@ def _publish_device_model_locked(record: dict, *, vendor: str, part_number: str,
                     # 并发方不可能处于半写入态（入库是同锁下的整目录原子改名），
                     # 所以这只能是损坏遗留 —— 换名留档、本次用暂存补齐，让库
                     # 自愈，而不是让同内容的发布从此永远 FileNotFoundError。
-                    os.rename(final_dir, final_dir + ".corrupt-"
-                              + os.urandom(4).hex())
-                    os.rename(staging_dir, final_dir)   # 同卷目录改名 = 原子入库
+                    corrupt = final_dir + ".corrupt-" + os.urandom(4).hex()
+                    os.rename(filesystem_path(final_dir), filesystem_path(corrupt))
+                    os.rename(filesystem_path(staging_dir), filesystem_path(final_dir))   # 同卷目录改名 = 原子入库
                     staging_dir = None
             else:
-                os.rename(staging_dir, final_dir)   # 同卷目录改名 = 原子入库
+                os.rename(filesystem_path(staging_dir), filesystem_path(final_dir))   # 同卷目录改名 = 原子入库
                 staging_dir = None
         finally:
-            if staging_dir and os.path.isdir(staging_dir):
-                shutil.rmtree(staging_dir, ignore_errors=True)
+            if staging_dir and os.path.isdir(filesystem_path(staging_dir)):
+                shutil.rmtree(filesystem_path(staging_dir, tree=True), ignore_errors=True)
 
     manifest = _read_json(os.path.join(final_dir, "manifest.json"))
     # ---- 验证报告只追加，不覆盖（同一修订可补充更完整的验证）----------
@@ -679,11 +685,11 @@ def _write_staging(staging_dir: str, manifest: dict, component_plan: dict,
     for dep in deps or []:
         rel = str(dep.get("relpath") or "")
         src = str(dep.get("source_path") or "")
-        if not rel or not src or not os.path.isfile(src):
+        if not rel or not src or not os.path.isfile(filesystem_path(src)):
             continue
         target = os.path.join(staging_dir, rel)
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        shutil.copyfile(src, target)
+        os.makedirs(filesystem_path(os.path.dirname(target)), exist_ok=True)
+        shutil.copyfile(filesystem_path(src), filesystem_path(target))
     _write_model_snapshot(staging_dir, record, manifest)
 
 
@@ -779,7 +785,7 @@ def _load_snapshot(base: str, manifest: dict) -> tuple[dict, list]:
     rel = str(archive.get("snapshot_index_relpath") or "")
     expect = str(archive.get("snapshot_index_sha256") or "")
     path = os.path.join(base, rel) if rel else ""
-    if not rel or not os.path.isfile(path):
+    if not rel or not os.path.isfile(filesystem_path(path)):
         return {}, [f"快照索引缺失：{rel or '(未登记)'}"]
     if expect and model_store.sha256_file(path) != expect:
         return {}, ["快照索引指纹不符（可能被改动）"]
@@ -808,7 +814,7 @@ def _snapshot_file(base: str, entry: dict) -> tuple[dict | None, list]:
     if not rel:
         return None, ["快照条目缺少 relpath"]
     path = os.path.join(base, rel)
-    if not os.path.isfile(path):
+    if not os.path.isfile(filesystem_path(path)):
         return None, [f"快照文件缺失：{rel}"]
     if expect and model_store.sha256_file(path) != expect:
         return None, [f"快照文件指纹不符（可能被改动）：{rel}"]
@@ -828,7 +834,7 @@ def _sync_model_and_device(root: str, manifest: dict) -> None:
         "configuration": manifest["model"]["configuration"],
         "conditions": manifest["model"]["conditions"],
         "z0_ohm": manifest["model"]["z0_ohm"],
-        "revisions": sorted(os.listdir(rev_dir)) if os.path.isdir(rev_dir) else [],
+        "revisions": sorted(os.listdir(filesystem_path(rev_dir))) if os.path.isdir(filesystem_path(rev_dir)) else [],
         "updated_at": model_store.utc_now()})
     _write_json(os.path.join(root, identity["device_id"], "device.json"), {
         "schema": SCHEMA, "device_id": identity["device_id"],
@@ -853,7 +859,7 @@ def verify_revision_files(root: str, manifest: dict) -> list:
     document_id = str((manifest.get("evidence") or {}).get("document_id") or "")
     if document_id:
         source_pdf = os.path.join(base, "source", "datasheet.pdf")
-        if not os.path.isfile(source_pdf):
+        if not os.path.isfile(filesystem_path(source_pdf)):
             problems.append("原始 PDF 归档缺失：source/datasheet.pdf")
         elif model_store.sha256_file(source_pdf) != document_id:
             problems.append("原始 PDF 指纹不符（可能被替换）：source/datasheet.pdf")
@@ -861,7 +867,7 @@ def verify_revision_files(root: str, manifest: dict) -> list:
         rel = str(dep.get("relpath") or "")
         expect = str(dep.get("sha256") or "")
         path = os.path.join(base, rel)
-        if not rel or not os.path.isfile(path):
+        if not rel or not os.path.isfile(filesystem_path(path)):
             problems.append(f"依赖文件缺失：{rel}")
             continue
         if expect and model_store.sha256_file(path) != expect:
@@ -964,12 +970,12 @@ def resolve_revision(root: str, device_id: str, model_id: str,
                      revision_id: str = "") -> dict:
     """选定修订：显式 revision_id 优先；否则 published 优先、同状态取最新。"""
     model_dir = os.path.join(root, device_id, model_id, "revisions")
-    if not os.path.isdir(model_dir):
+    if not os.path.isdir(filesystem_path(model_dir)):
         raise DeviceLibraryError("器件模型库中没有该模型；请先检索确认标识")
     available = {}
-    for rev in os.listdir(model_dir):
+    for rev in os.listdir(filesystem_path(model_dir)):
         path = os.path.join(model_dir, rev, "manifest.json")
-        if not os.path.isfile(path):
+        if not os.path.isfile(filesystem_path(path)):
             continue
         try:
             available[rev] = _read_json(path)
@@ -1061,8 +1067,9 @@ def import_revision(root: str, workspace: str, manifest: dict, *,
         if not rel:
             continue
         target = os.path.join(dep_dir, os.path.basename(rel))
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        shutil.copyfile(os.path.join(base, rel), target)
+        os.makedirs(filesystem_path(os.path.dirname(target)), exist_ok=True)
+        shutil.copyfile(filesystem_path(os.path.join(base, rel)),
+                        filesystem_path(target))
         copied.append({"relpath": rel, "workspace_path": target})
 
     # ---- 元件 cell -----------------------------------------------------

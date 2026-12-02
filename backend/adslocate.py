@@ -357,9 +357,9 @@ def interpreter_candidates(ads_dirs: list | None = None) -> list:
         for exe in ("py", "python", "python3"):
             try:
                 proc = subprocess.run(
-                    ["where" if exe != "py" else "where", exe],
+                    ["where", exe],
                     capture_output=True, text=True, timeout=15,
-                    encoding="utf-8", errors="replace", shell=True,
+                    encoding="utf-8", errors="replace",
                 )
             except Exception:
                 continue

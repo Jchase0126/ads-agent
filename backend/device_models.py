@@ -89,6 +89,11 @@ def intrinsic_y3(freqs_hz, p):
     """三端小信号模型（g, s, d）：Cgs/Cgd/Cds + gds + gm(+tau 延迟）。单位 SI。"""
     np = _np()
     jw = 2j * np.pi * np.asarray(freqs_hz, dtype=float)
+    return _intrinsic_y3(jw, p)
+
+
+def _intrinsic_y3(jw, p):
+    np = _np()
     a = np.zeros((len(jw), 3, 3), dtype=complex)
     for i, j, name in ((0, 1, "Cgs_F"), (0, 2, "Cgd_F"), (1, 2, "Cds_F")):
         v = jw * p[name]
@@ -120,23 +125,27 @@ def _config_indices(configuration: str) -> tuple[int, int, int]:
 def circuit_y2p(freqs_hz, p, configuration: str, packaged: bool):
     """模型在测量配置下的 2×3 端 Y 矩阵序列（list[complex]，2x2）。"""
     np = _np()
-    y3 = intrinsic_y3(freqs_hz, p)
-    p1, p2, _common = _config_indices(configuration)
-    if not packaged:
-        return y3[:, [p1, p2], :][:, :, [p1, p2]]
     jw = 2j * np.pi * np.asarray(freqs_hz, dtype=float)
+    return _circuit_y2p(jw, p, _config_indices(configuration), packaged)
+
+
+def _circuit_y2p(jw, p, ports, packaged):
+    np = _np()
+    y3 = _intrinsic_y3(jw, p)
+    p1, p2, _common = ports
+    if not packaged:
+        return y3[:, (p1, p1, p2, p2), (p1, p2, p1, p2)].reshape(-1, 2, 2)
     branches = np.stack([1.0 / (p[f"R{t}_Ohm"] + jw * p[f"L{t}_H"])
                          for t in _TERMINALS], axis=1)
-    m = y3.copy()
     for i in range(3):
-        m[:, i, i] += branches[:, i]
+        y3[:, i, i] += branches[:, i]
     b = np.zeros((len(jw), 3, 2), dtype=complex)
     b[:, p1, 0] = branches[:, p1]
     b[:, p2, 1] = branches[:, p2]
     ext = np.zeros((len(jw), 2, 2), dtype=complex)
     ext[:, 0, 0] = branches[:, p1]
     ext[:, 1, 1] = branches[:, p2]
-    eliminated = ext - np.swapaxes(b, 1, 2) @ np.linalg.solve(m, b)
+    eliminated = ext - np.swapaxes(b, 1, 2) @ np.linalg.solve(y3, b)
     return eliminated
 
 
@@ -186,14 +195,21 @@ def effective_gm_gds(y2p_dc, configuration: str) -> tuple[float, float]:
 
 def y_to_s(y, z0: float):
     np = _np()
+    y = np.asarray(y)
+    if not len(y):
+        return np.array([])
     eye = np.eye(2)
-    return np.array([(eye - z0 * m) @ np.linalg.inv(eye + z0 * m) for m in y])
+    normalized = z0 * y
+    return (eye - normalized) @ np.linalg.inv(eye + normalized)
 
 
 def s_to_y(s, z0: float):
     np = _np()
+    s = np.asarray(s)
+    if not len(s):
+        return np.array([])
     eye = np.eye(2)
-    return np.array([(eye - m) @ np.linalg.inv(eye + m) / z0 for m in s])
+    return (eye - s) @ np.linalg.inv(eye + s) / z0
 
 
 def matrix_metrics(actual, target, phase_amp_floor=None) -> dict:
@@ -666,6 +682,12 @@ _CANDIDATES = {
 
 def fit_device_model(args: dict) -> dict:
     """受约束小信号拟合：目标=固定偏置 Y 曲线；S 曲线只作独立交叉核对。"""
+    build_plan = args.get("build_plan")
+    if build_plan is not None:
+        if not isinstance(build_plan, dict):
+            raise ModelError("build_plan 必须是建图参数对象")
+        _valid_lib_cell(build_plan)
+        _freq_args(build_plan)
     record = get_model_record(_record_id(args))
     if record.get("model_kind") != "jfet_small_signal":
         raise ModelError("fit_device_model 目前只支持 jfet_small_signal 候选")
@@ -708,7 +730,11 @@ def fit_device_model(args: dict) -> dict:
     least_squares = _scipy()
     report_candidates = {}
     rng_seed = int(args.get("seed", 310))
+    train_jw = 2j * np.pi * f_train
+    ports = _config_indices(configuration)
+    z0 = record_z0(record) if candidates_wanted else None
     for kind in candidates_wanted:
+        packaged = kind == "package_delay"
         names = _CANDIDATES[kind]
         lo = np.array([_PARAM_SPEC[n][1] for n in names])
         hi = np.array([_PARAM_SPEC[n][2] for n in names])
@@ -720,7 +746,7 @@ def fit_device_model(args: dict) -> dict:
 
         def residual(x):
             p = unpack(x)
-            r = (circuit_y2p(f_train, p, configuration, kind == "package_delay")
+            r = (_circuit_y2p(train_jw, p, ports, packaged)
                  - y_train) / scale
             return np.concatenate((r.real.ravel(), r.imag.ravel()))
 
@@ -738,13 +764,8 @@ def fit_device_model(args: dict) -> dict:
         y_dc = circuit_y2p(np.array([1000.0]), p, configuration,
                            kind == "package_delay")[0]
         gm_eff, gds_eff = effective_gm_gds(np.asarray(y_dc), configuration)
-        held_score = weighted_nrmse(
-            circuit_y2p(f_held, p, configuration, kind == "package_delay"),
-            y_held, scale)
-        train_score = weighted_nrmse(
-            circuit_y2p(f_train, p, configuration, kind == "package_delay"),
-            y_train, scale)
-        s_model = y_to_s(y_all, record_z0(record))
+        held_score = weighted_nrmse(y_all[held_mask], y_held, scale)
+        train_score = weighted_nrmse(y_all[train_mask], y_train, scale)
         near = [s for s in solutions if s.cost <= best.cost * 1.05 + 1e-12]
         entry = {
             "parameters_fitted_SI": p,
@@ -782,7 +803,7 @@ def fit_device_model(args: dict) -> dict:
                     mask = overlap["mask"]
                     s_on_grid = _interp_on_overlap(s_target, s_freqs_hz, freqs_hz, mask)
                     entry["vs_S_curves_independent"] = matrix_metrics(
-                        s_model[mask], s_on_grid, _PHASE_AMP_FLOOR["S"])
+                        y_to_s(y_all[mask], z0), s_on_grid, _PHASE_AMP_FLOOR["S"])
                     entry["vs_S_curves_independent_scope"] = {
                         "overlap_band_hz": overlap["overlap_hz"],
                         "compared_points": overlap["grid_points"],
@@ -825,8 +846,8 @@ def fit_device_model(args: dict) -> dict:
         record["fit"]["status"] = "no_candidate_meets_rule"
         _set_task(record, "failed", note="没有候选通过声明规则；阈值未放宽")
     _save(record)
-    return {"ok": True, "model_id": record["model_id"], "stage": record["stage"],
-            "selected": selected, "rule": rule,
+    result = {"ok": True, "model_id": record["model_id"], "stage": record["stage"],
+              "selected": selected, "rule": rule,
             "candidates": {k: {"heldout": v["heldout_weighted_complex_nrmse"],
                                "gm_mS": v["effective_CS_gm_mS_1kHz_extrapolated"],
                                "gds_uS": v["effective_CS_gds_uS_1kHz_extrapolated"],
@@ -835,7 +856,18 @@ def fit_device_model(args: dict) -> dict:
             "note": ("拟合完成且候选通过声明规则（阈值 origin=" + rule["origin"] + "）。"
                      if selected else
                      "没有候选通过声明规则；未放宽阈值，可用 thresholds 显式给出用户规则后重试。")
-            + " 拟合参数是 fitted 值，不是厂家原文。1 kHz gm/gds 是外推一致性检查。"}
+             + " 拟合参数是 fitted 值，不是厂家原文。1 kHz gm/gds 是外推一致性检查。"}
+    if build_plan is not None and not selected:
+        result["build_plan"] = {"ok": False, "skipped": True, "reason": "no_candidate_meets_rule"}
+    elif build_plan is not None:
+        try:
+            plan = _build_device_model(build_plan, record)
+        except (ModelError, OSError, ValueError) as exc:
+            result["build_plan"] = {"ok": False, "error": str(exc)}
+        else:
+            result["build_plan"] = plan
+            result["stage"] = plan["stage"]
+    return result
 
 
 def record_z0(record: dict) -> float:
@@ -992,7 +1024,8 @@ def solve_plan_y2p(plan: dict, configuration: str, freqs_hz) -> "np.ndarray":
     for name, master in masters.items():
         params = params_of[name]
         if master == "ads_rflib:FET":
-            fet_insts.append(name)
+            # ADS FET: g=1, d=2, s=3. intrinsic_y3 uses (g, s, d).
+            fet_insts.append((tuple(node_id((name, pin)) for pin in (1, 3, 2)), params))
         elif master in ("ads_rflib:R", "ads_rflib:L"):
             elements.append((master, node_id((name, 1)), node_id((name, 2)), params))
         elif master in ("ads_rflib:GROUND", "ads_simulation:TermG",
@@ -1002,62 +1035,74 @@ def solve_plan_y2p(plan: dict, configuration: str, freqs_hz) -> "np.ndarray":
             raise ModelError(f"独立求解器不认识建图计划里的元件 {master}")
 
     freqs = np.asarray(freqs_hz, dtype=float)
-    n_nodes = len(node_of) + 1        # 含 0 号地
-    jw = 2j * np.pi * freqs
     out = np.zeros((len(freqs), 2, 2), dtype=complex)
-    for k in range(len(freqs)):
-        y = np.zeros((n_nodes, n_nodes), dtype=complex)
+    if not len(freqs):
+        return out
+
+    # Topology, node indices and the nominal component values are frequency-independent.
+    branches = [(master, a, b, _plan_value(params["R" if master == "ads_rflib:R" else "L"]))
+                for master, a, b, params in elements]
+    cores = [(nodes, {"gm_S": _plan_value(params["G"]),
+                      "gds_S": 1.0 / _plan_value(params["Rds"]),
+                      "Cgs_F": _plan_value(params["Cgs"]),
+                      "Cgd_F": _plan_value(params["Cdg"]),
+                      "Cds_F": _plan_value(params["Cds"]),
+                      "tau_s": _plan_value(params["T"])})
+             for nodes, params in fet_insts]
+    n_nodes = len(node_of) + 1        # 含 0 号地
+    port_ids = [port_nodes["1"], port_nodes["2"]]
+    internal = [n for n in range(1, n_nodes) if n not in port_ids]
+    pp = np.ix_(port_ids, port_ids)
+    pi = np.ix_(port_ids, internal)
+    ip = np.ix_(internal, port_ids)
+    ii = np.ix_(internal, internal)
+    # Limit the stacked complex nodal matrix to about 8 MiB per batch.
+    batch_size = max(1, (8 * 1024 * 1024) // (n_nodes * n_nodes * out.itemsize))
+    for start in range(0, len(freqs), batch_size):
+        batch = freqs[start:start + batch_size]
+        jw = 2j * np.pi * batch
+        y = np.zeros((len(batch), n_nodes, n_nodes), dtype=complex)
 
         def stamp(a, b, val):
             if a:
-                y[a, a] += val
+                y[:, a, a] += val
             if b:
-                y[b, b] += val
+                y[:, b, b] += val
             if a and b:
-                y[a, b] -= val
-                y[b, a] -= val
+                y[:, a, b] -= val
+                y[:, b, a] -= val
 
-        for master, a, b, params in elements:
+        for master, a, b, value in branches:
             if master == "ads_rflib:R":
-                stamp(a, b, 1.0 / _plan_value(params["R"]))
+                stamp(a, b, 1.0 / value)
             else:
-                stamp(a, b, 1.0 / (jw[k] * _plan_value(params["L"])))
-        for name in fet_insts:
-            params = params_of[name]
-            core = {"gm_S": _plan_value(params["G"]),
-                    "gds_S": 1.0 / _plan_value(params["Rds"]),
-                    "Cgs_F": _plan_value(params["Cgs"]),
-                    "Cgd_F": _plan_value(params["Cdg"]),
-                    "Cds_F": _plan_value(params["Cds"]),
-                    "tau_s": _plan_value(params["T"])}
-            y3 = intrinsic_y3(np.array([freqs[k]]), core)[0]
-            # _ADS_FET_PINS: g=1, d=2, s=3；intrinsic_y3 顺序 (g, s, d)
-            nodes = [node_id((name, 1)), node_id((name, 3)), node_id((name, 2))]
-            for i in range(3):
-                for j in range(3):
-                    if nodes[i] and nodes[j]:
-                        y[nodes[i], nodes[j]] += y3[i, j]
+                stamp(a, b, 1.0 / (jw * value))
+        for nodes, core in cores:
+            y3 = intrinsic_y3(batch, core)
+            for i, a in enumerate(nodes):
+                for j, b in enumerate(nodes):
+                    if a and b:
+                        y[:, a, b] += y3[:, i, j]
         # 端口节点做内部节点消元：Y_pp - Y_pi inv(Y_ii) Y_ip
-        port_ids = [port_nodes["1"], port_nodes["2"]]
-        internal = [n for n in range(1, n_nodes) if n not in port_ids]
-        ypp = y[np.ix_(port_ids, port_ids)]
+        ypp = y[:, pp[0], pp[1]]
         if internal:
-            ypi = y[np.ix_(port_ids, internal)]
-            yip = y[np.ix_(internal, port_ids)]
-            yii = y[np.ix_(internal, internal)]
             try:
-                out[k] = ypp - ypi @ np.linalg.solve(yii, yip)
+                ypp -= y[:, pi[0], pi[1]] @ np.linalg.solve(
+                    y[:, ii[0], ii[1]], y[:, ip[0], ip[1]])
             except np.linalg.LinAlgError as exc:
                 raise ModelError(
                     "建图计划网表奇异（存在悬空节点或短路支路），无法求解："
                     f"{type(exc).__name__}") from exc
-        else:
-            out[k] = ypp
+        out[start:start + len(batch)] = ypp
     return out
 
 
 def build_device_model(args: dict) -> dict:
     record = get_model_record(_record_id(args))
+    return _build_device_model(args, record)
+
+
+def _build_device_model(args: dict, record: dict) -> dict:
     library, cell = _valid_lib_cell(args)
     freq = _freq_args(args)
     curve_ids = record.get("curve_ids") or {}
@@ -2408,7 +2453,14 @@ TOOL_SCHEMAS = [
             "heldout_max_nrmse": {"type": "number"}, "gm_min_mS": {"type": "number"},
             "gm_max_mS": {"type": "number"}, "gds_max_uS": {"type": "number"}},
             "description": "用户声明的达标规则（origin=user_rule）"},
-        "seed": {"type": "integer"},
+         "seed": {"type": "integer"},
+         "build_plan": {"type": "object",
+                        "description": "用户已要求继续建模且库、cell、扫频明确时提供。"
+                                       "候选通过规则后直接生成建图计划，不执行 ADS 写入。",
+                        "properties": {"library": {"type": "string"}, "cell": {"type": "string"},
+                                       "start_hz": {"type": "number"}, "stop_hz": {"type": "number"},
+                                       "step_hz": {"type": "number"}},
+                        "required": ["library", "cell", "start_hz", "stop_hz", "step_hz"]},
     }, ["model_record_id"]),
     _tool("build_device_model", "从拟合结果或曲线记录生成建图计划（build_schematic_args）："
           "JFET 三端小信号（ads_rflib:FET 原生符号 gate=1/drain=2/source=3）或数据二端口"

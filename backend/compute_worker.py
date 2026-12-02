@@ -29,7 +29,8 @@ result.json     最终结果；tmp + os.replace 原子写。
 
 用户代码命名空间::
 
-    inputs / check_cancel() / progress(note) / emit_result(obj)
+    inputs / check_cancel() / progress(note) / emit_result(obj) /
+    time_remaining() / should_stop(reserve_s=5)
 
 结果优先取 emit_result 提交（多次调用最后一次生效，与 result 变量赋值语义
 一致），否则回退命名空间中的 ``result`` 变量；两者都没有则 result=None 并
@@ -53,6 +54,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -69,6 +71,9 @@ _NOTES_KEPT = 200                 # result.json 里保留的最近阶段记录�
 _MAX_PROGRESS_NOTES = 1000        # progress.jsonl 最多写入条数（防刷爆）
 _PROGRESS_NOTE_CHARS = 500
 _DEFAULT_TIMEOUT_S = 600.0
+# 2026-11-27（F7）：check_cancel 真实 stat 的最小间隔（秒）。取消感知延迟
+# 最多 +100ms，对秒级超时的看门狗无影响。
+_CANCEL_CHECK_MIN_INTERVAL_S = 0.1
 
 _MISSING = object()               # emit_result 尚未调用的哨兵
 
@@ -80,7 +85,7 @@ _MISSING = object()               # emit_result 尚未调用的哨兵
 def _atomic_write_json(path: str, data) -> None:
     """tmp + os.replace 原子写 JSON（Windows 上 replace 可能被占用，带重试）。"""
     tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open(tmp, "w", encoding="utf-8", errors="replace") as f:
         json.dump(data, f, ensure_ascii=False, allow_nan=False)
         f.flush()
         os.fsync(f.fileno())
@@ -127,7 +132,7 @@ def _coerce_timeout(value) -> float:
 def _short_repr(obj, limit: int = _REPR_LIMIT) -> str:
     try:
         text = repr(obj)
-    except Exception as exc:  # noqa: BLE001 - __repr__ 可能任意抛
+    except BaseException as exc:  # 用户对象的 __repr__ 也可能触发 SystemExit
         text = f"<repr 失败: {type(exc).__name__}>"
     if len(text) > limit:
         return text[:limit] + f"…[截断，原长 {len(text)} 字符]"
@@ -196,6 +201,20 @@ def _sanitize(obj, depth: int = 0) -> tuple:
     return _short_repr(obj), True
 
 
+def _serialize_result(raw):
+    """Apply identical limits to final results and durable checkpoints."""
+    try:
+        value, truncated = _sanitize(raw)
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
+        encoded.encode("utf-8")
+        if len(encoded) > _RESULT_LIMIT:
+            return {"__截断__": True, "类型": type(raw).__name__,
+                    "预览": encoded[:2048]}, True
+        return value, truncated
+    except BaseException:
+        return {"__序列化失败__": _short_repr(raw)}, True
+
+
 def _payload(job_id, state, *, error_kind=None, error=None, result=None,
              partial=False, tail="", tail_truncated=False, progress=None,
              progress_count=0, progress_suppressed=0, source="", phase="",
@@ -220,6 +239,165 @@ def _payload(job_id, state, *, error_kind=None, error=None, result=None,
         "start_ts": start_ts,
         "end_ts": time.time(),
     }
+
+
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_LOCAL_PREVIEW_CAP = 120        # 单个变量 repr 截断长度
+_LOCAL_ITEM_CAP = 240           # 单个变量一整行（名字+repr+长度标注）截断
+_LOCAL_MAX_VARS = 8             # 出错行最多预览几个变量
+_LOCALS_BLOCK_CAP = 1600        # 局部变量整块字符预算
+
+
+def _describe_local(name: str, v) -> str:
+    parts = []
+    try:
+        shape = getattr(v, "shape", None)
+        if shape is not None:
+            parts.append("shape=" + str(tuple(int(d) for d in shape)))
+    except BaseException:
+        pass
+    try:
+        parts.append(f"len={len(v)}")   # 标量/函数等无 len，自动跳过
+    except BaseException:
+        pass
+    preview = _short_repr(v, _LOCAL_PREVIEW_CAP).replace("\n", " ").replace("\r", " ")
+    body = f"{name} = {preview}"
+    tail = (f"  [{type(v).__name__}; {'; '.join(parts)}]" if parts
+            else f"  [{type(v).__name__}]")
+    return (body + tail)[:_LOCAL_ITEM_CAP]
+
+
+def _error_locals_context(tb, failing_line: str) -> str:
+    """出错行引用且当前帧里存在的局部变量 → 长度/形状一目了然的预览。
+
+    2026-11-06 事故：`f0,band=f0s=inputs['band']` 报 not enough values to
+    unpack (expected 2, got 1) —— 只贴出错行还得猜 f0s 里到底是什么；把
+    f0s 的 repr 和 len=1 直接亮出来，模型一眼看出"频带只给了一个数"。
+    """
+    try:
+        frame_locals = dict(tb.tb_frame.f_locals)
+    except Exception:  # noqa: BLE001
+        return ""
+    if not frame_locals:
+        return ""
+    try:
+        names = _IDENT_RE.findall(failing_line[:300])
+    except Exception:  # noqa: BLE001
+        names = []
+    picked = []
+    for n in names:
+        if n in picked or n.startswith("__"):
+            continue          # 关键字（if/in/…）不可能出现在 locals 里，无需过滤
+        if n in frame_locals:
+            picked.append(n)
+        if len(picked) >= _LOCAL_MAX_VARS:
+            break
+    if not picked:
+        return ""
+    out = ["出错行局部变量（核对长度/形状）："]
+    used = 0
+    for n in picked:
+        item = _describe_local(n, frame_locals[n])
+        if used + len(item) > _LOCALS_BLOCK_CAP:
+            out.append("    …（其余变量省略）")
+            break
+        out.append("    " + item)
+        used += len(item)
+    return "\n".join(out)
+
+
+def _syntax_error_context(code: str, exc: BaseException) -> str:
+    """compile 阶段的语法错误：用户代码一行都没执行，__traceback__ 里只有
+    worker 自己的帧，没有 <compute: 帧 —— 走 tb 定位的那条路对它完全失明
+    （2026-11-06 事故：99 行脚本少一个右括号，error 里只有 "line 99"，
+    模型还得自己数行找那个括号）。
+
+    改用 SyntaxError 自带的 filename/lineno/offset/end_lineno 属性直接翻
+    出出错行：>>> 标出错行，^ 对齐出错列；未闭合括号类错误 end 指向文件
+    尾，把末尾几行也亮出来，"括号从第 99 行打开、一直到这都没等到右括号"
+    一眼可见。诊断自身必须零抛出。
+    """
+    if not isinstance(exc, SyntaxError):   # IndentationError/TabError 也覆盖
+        return ""
+    try:
+        filename = str(getattr(exc, "filename", None) or "")
+        if not filename.startswith("<compute:"):
+            return ""
+        lines = code.splitlines()
+        lineno = getattr(exc, "lineno", None)
+        if not isinstance(lineno, int) or not 1 <= lineno <= len(lines):
+            return ""
+        end_lineno = getattr(exc, "end_lineno", None)
+        if not isinstance(end_lineno, int) or not lineno <= end_lineno <= len(lines):
+            end_lineno = lineno
+        want = sorted({n for n in (lineno - 2, lineno - 1, lineno, lineno + 1, lineno + 2,
+                                   end_lineno - 2, end_lineno - 1, end_lineno,
+                                   end_lineno + 1, end_lineno + 2)
+                       if 1 <= n <= len(lines)})
+        out = ["出错位置源码（>>> 为语法错误行，^ 指向出错列）："]
+        prefix_len = len(f">>> {lineno}: ")
+        offset = getattr(exc, "offset", None)
+        caret_ok = (isinstance(offset, int)
+                    and 1 <= offset <= len(lines[lineno - 1]) + 2)
+        for n in want[:40]:
+            mark = ">>>" if n == lineno else "   "
+            out.append(f"{mark} {n}: {lines[n - 1][:200]}")
+            if n == lineno and caret_ok:
+                out.append(" " * prefix_len + " " * max(0, offset - 1) + "^")
+        if len(want) > 40:
+            out.append("   …（更多行省略）")
+        if end_lineno != lineno:
+            out.append(f"（语法块从第 {lineno} 行延续到第 {end_lineno} 行仍未闭合）")
+        return "\n".join(out)
+    except BaseException:
+        return ""
+
+
+def _error_source_context(code: str, exc: BaseException) -> str:
+    """从 traceback 里取 <compute:…> 帧（用户代码），贴出错行 ±2 行源码。
+
+    2026-11-06 事故：模型只拿到 `File "<compute:…>", line 121`，还得自己
+    数自己写的第几行；直接把出错行标出来（>>> 标最内层），重试才修得准。
+    出错帧的局部变量一并给长度/形状预览 —— "not enough values to unpack"
+    这类错，光看行不够，还得知道那个序列到底有几个元素。
+    """
+    # compile 阶段的语法错误：tb 里没有 <compute: 帧，单独用
+    # SyntaxError 自带属性定位（见 _syntax_error_context）。
+    syn = _syntax_error_context(code, exc)
+    if syn:
+        return syn
+    tb = getattr(exc, "__traceback__", None)
+    frames = []                              # (lineno, tb)，仅为 <compute: 帧
+    while tb is not None:
+        if str(tb.tb_frame.f_code.co_filename).startswith("<compute:"):
+            frames.append((tb.tb_lineno, tb))
+        tb = tb.tb_next
+    if not frames:
+        return ""
+    lines = code.splitlines()
+    if not lines or not 1 <= frames[-1][0] <= len(lines):
+        return ""
+    primary_lineno, primary_tb = frames[-1]  # 最内层 <compute: 帧
+    failing_line = lines[primary_lineno - 1]
+    want = sorted({n for ln, _ in frames
+                   for n in (ln - 2, ln - 1, ln, ln + 1, ln + 2)
+                   if 1 <= n <= len(lines)})
+    out = ["出错位置源码（>>> 为最内层出错行）："]
+    for n in want[:40]:
+        mark = ">>>" if n == primary_lineno else "   "
+        out.append(f"{mark} {n}: {lines[n - 1][:200]}")
+    if len(want) > 40:
+        out.append("   …（更多行省略）")
+    if type(exc) is KeyError and len(exc.args) == 1 and type(exc.args[0]) is str:
+        frame = primary_tb.tb_frame
+        script_inputs = frame.f_locals.get("inputs", frame.f_globals.get("inputs"))
+        if (type(script_inputs) is dict and exc.args[0] not in script_inputs
+                and "inputs" in _IDENT_RE.findall(failing_line)):
+            out.append(f"若该键来自 inputs，请在 run_compute 调用中显式传入 {exc.args[0]!r}。")
+    locals_ctx = _error_locals_context(primary_tb, failing_line)
+    if locals_ctx:
+        out.append(locals_ctx)
+    return "\n".join(out)
 
 
 # ---------------------------------------------------------------------------
@@ -277,10 +455,46 @@ def main(argv: list) -> int:
     notes_lock = threading.Lock()
     emitted = {"obj": _MISSING}
     start_ts = time.time()
+    deadline = time.monotonic() + timeout_s
+    budget_stopped = {"value": False}
+    # 2026-11-27（F7）：check_cancel 的节流状态（上次真实检查时刻 + 已确认的
+    # 取消锁存）。worker 是单消费者读、主线程写，dict 读写在 CPython 下原子。
+    cancel_cache = {"checked_ts": 0.0, "flag": False}
+    checkpoint_path = os.path.join(job_dir, "checkpoint.json")
+    checkpoint_lock = threading.Lock()
+
+    def time_remaining():
+        return max(0.0, deadline - time.monotonic())
+
+    def should_stop(reserve_s=5.0):
+        """Cooperative stop point; reserve time to serialize the partial result."""
+        if check_cancel():
+            return True
+        reserve = float(reserve_s)
+        if not math.isfinite(reserve) or reserve < 0:
+            raise ValueError("reserve_s must be finite and non-negative")
+        if time_remaining() <= reserve:
+            budget_stopped["value"] = True
+            return True
+        return False
 
     def check_cancel() -> bool:
-        """协作取消点：每次调用检查 stop 标志文件是否存在。"""
-        return os.path.exists(stop_path)
+        """协作取消点：检查 stop 标志文件是否存在。
+
+        2026-11-27（F7）：每次调用原本都是一次 os.path.exists 纯 stat，热循环
+        里每秒能打数千次全是重复读。改为内部节流：距上次真实检查 ≥100ms 才
+        重新 stat，间隔内复用上次结果；取消感知延迟最多 +100ms（对秒级超时
+        的看门狗无影响）。取消一经确认永久锁存为 True，节流不会把已取消
+        状态回退成 False。
+        """
+        if cancel_cache["flag"]:
+            return True
+        now = time.monotonic()
+        if now - cancel_cache["checked_ts"] >= _CANCEL_CHECK_MIN_INTERVAL_S:
+            cancel_cache["checked_ts"] = now
+            if os.path.exists(stop_path):
+                cancel_cache["flag"] = True
+        return cancel_cache["flag"]
 
     def progress(note=""):
         if finishing["done"]:
@@ -304,7 +518,10 @@ def main(argv: list) -> int:
         if finishing["done"]:
             return
         # 多次调用：最后一次生效（与给 result 变量重复赋值语义一致）
-        emitted["obj"] = obj
+        with checkpoint_lock:
+            emitted["obj"] = obj
+            value, truncated = _serialize_result(obj)
+            _try_write(checkpoint_path, {"result": value, "truncated": truncated})
 
     def watchdog_fire():
         if main_done.is_set():
@@ -315,10 +532,19 @@ def main(argv: list) -> int:
                 cnt = counters["total"]
                 sup = counters["suppressed"]
             tail, trunc = _tail_text(log_path, _LOG_TAIL_LIMIT)
+            try:
+                with open(checkpoint_path, encoding="utf-8") as f:
+                    checkpoint = json.load(f)
+                if not isinstance(checkpoint, dict) or "result" not in checkpoint:
+                    checkpoint = None
+            except (OSError, ValueError):
+                checkpoint = None
             _try_write(result_path, _payload(
                 job_id, "timed_out", error_kind="timeout",
                 error=f"执行超过 {timeout_s:g}s 硬预算，内部看门狗强制退出",
-                partial=trunc, tail=tail, tail_truncated=trunc,
+                result=checkpoint["result"] if checkpoint is not None else None,
+                source="emit_result" if checkpoint is not None else "",
+                partial=(checkpoint is not None or trunc), tail=tail, tail_truncated=trunc,
                 progress=prog, progress_count=cnt, progress_suppressed=sup,
                 phase=(prog[-1] if prog else "timed_out"),
                 timeout_s=timeout_s, start_ts=start_ts))
@@ -341,6 +567,8 @@ def main(argv: list) -> int:
         "check_cancel": check_cancel,
         "progress": progress,
         "emit_result": emit_result,
+        "time_remaining": time_remaining,
+        "should_stop": should_stop,
     }
     try:
         exec(compile(code, f"<compute:{job_id or 'job'}>", "exec"), ns)  # noqa: S102 - 设计如此
@@ -349,9 +577,21 @@ def main(argv: list) -> int:
         error_kind = type(exc).__name__
         try:
             tb_text = "".join(traceback.format_exception(exc))
-        except Exception:  # noqa: BLE001
+        except BaseException:
             tb_text = ""
-        error_text = f"{type(exc).__name__}: {exc}" + (f"\n{tb_text}" if tb_text else "")
+        try:
+            detail = str(exc)
+        except BaseException:
+            detail = "异常消息无法格式化"
+        error_text = f"{error_kind}: {detail}" + (f"\n{tb_text}" if tb_text else "")
+        # 2026-11-06：把出错行 ±2 行源码直接贴给模型（>>> 标最内层），
+        # 免得它拿着 "line 121" 还要自己数行。
+        try:
+            src_ctx = _error_source_context(code, exc)
+        except BaseException:
+            src_ctx = ""
+        if src_ctx:
+            error_text = f"{error_text}\n{src_ctx}"
         if len(error_text) > _ERROR_TEXT_LIMIT:
             error_text = error_text[:_ERROR_TEXT_LIMIT] + "…[截断]"
     finally:
@@ -381,25 +621,20 @@ def main(argv: list) -> int:
         if raw is not _MISSING:
             source = source or "partial"
         error_text = error_text or "计算在安全边界收到取消请求并停止（结果为部分结果）"
+    elif state == "succeeded" and budget_stopped["value"]:
+        state, error_kind = "timed_out", "timeout_cooperative"
+        error_text = "计算在预算到期前协作停止；已提交的结果为部分结果"
 
     result_value = None
     result_truncated = False
-    # 中途取消也保留已经算出的结果（partial=True），只有 failed 才丢弃 ——
-    # 调用方需要区分"跑到一半的有用数据"和"根本没结果"。
-    if state in ("succeeded", "cancelled") and raw is not _MISSING:
-        result_value, result_truncated = _sanitize(raw)
-        if state == "cancelled":
-            result_truncated = True   # 部分结果：不完整，不得当成完整成功
-        try:
-            encoded = json.dumps(result_value, ensure_ascii=False, allow_nan=False)
-        except Exception:  # noqa: BLE001
-            result_value = {"__序列化失败__": _short_repr(raw)}
+    # 2026-11-06 修正：failed 也保留已经算出的 result。真实事故：800 个
+    # 拓扑的 stage1 全部跑完，精修阶段下标越界崩溃 —— 旧逻辑直接丢弃
+    # result，模型只能把几分钟的计算从头重跑。现在三种终态都保留，非
+    # succeeded 一律标 partial=True：调用方按"半成品"处理，不得当完整成功。
+    if raw is not _MISSING:
+        result_value, result_truncated = _serialize_result(raw)
+        if state != "succeeded":
             result_truncated = True
-        else:
-            if len(encoded) > _RESULT_LIMIT:
-                result_value = {"__截断__": True, "类型": type(raw).__name__,
-                                "预览": encoded[:2048]}
-                result_truncated = True
 
     tail, out_truncated = _tail_text(log_path, _LOG_TAIL_LIMIT)
     with notes_lock:

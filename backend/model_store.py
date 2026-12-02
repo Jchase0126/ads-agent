@@ -372,10 +372,26 @@ def utc_now() -> str:
     return datetime.datetime.now().replace(microsecond=0).isoformat()
 
 
+def filesystem_path(path: str, *, tree: bool = False) -> str:
+    """Use extended Windows paths for local I/O without changing stored paths."""
+    if os.name != "nt":
+        return path
+    absolute = os.path.abspath(path)
+    if absolute.startswith(("\\\\?\\", "\\\\.\\")):
+        return absolute
+    # Directory creation may hit the legacy limit before files do. A recursive
+    # operation can also encounter long descendants below a short root.
+    if not tree and len(absolute.encode("utf-16-le", "surrogatepass")) < 248 * 2:
+        return path
+    if absolute.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + absolute[2:]
+    return "\\\\?\\" + absolute
+
+
 def sha256_file(path: str) -> str:
     """文件 SHA-256（分块读）。用于去重与 package_id，不做内存一次性读入。"""
     digest = hashlib.sha256()
-    with open(path, "rb") as stream:
+    with open(filesystem_path(path), "rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
@@ -400,7 +416,7 @@ def _replace_with_retry(tmp: str, path: str, attempts: int = _WRITE_ATTEMPTS) ->
     last: OSError | None = None
     for _ in range(max(1, attempts)):
         try:
-            os.replace(tmp, path)
+            os.replace(filesystem_path(tmp), filesystem_path(path))
             return
         except PermissionError as exc:
             last = exc
@@ -416,20 +432,20 @@ def _atomic_write_bytes(path: str, content: bytes) -> None:
     所以这里不做"直接 open(path,'w')"。
     """
     directory = os.path.dirname(os.path.abspath(path)) or "."
-    os.makedirs(directory, exist_ok=True)
+    os.makedirs(filesystem_path(directory), exist_ok=True)
     tmp = os.path.join(
         directory, f".{os.path.basename(path)}.{os.getpid()}."
                    f"{threading.get_ident()}.{secrets.token_hex(4)}.tmp"
     )
     try:
-        with open(tmp, "wb") as stream:
+        with open(filesystem_path(tmp), "wb") as stream:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
         _replace_with_retry(tmp, path)
     except BaseException:
         try:
-            os.unlink(tmp)
+            os.unlink(filesystem_path(tmp))
         except OSError:
             pass
         raise
@@ -471,7 +487,7 @@ def store_root(workspace: str) -> str:
         raise ModelStoreError("未提供工作区路径")
     workspace = os.path.abspath(text)
 
-    if os.path.exists(os.path.join(workspace, "config", "eesof_addons.xml")):
+    if os.path.exists(filesystem_path(os.path.join(workspace, "config", "eesof_addons.xml"))):
         raise ModelStoreError(
             "拒绝把模型资产写进 ADS 安装目录（检测到 config/eesof_addons.xml）。"
             "请传入 ADS 工作区路径，而不是 ADS 安装目录。")
@@ -536,12 +552,12 @@ def _archive_for_sha(root: str, package_id: str, digest: str) -> str:
     """查找相同内容的已有 ZIP，兼容早期按原始文件名存档的目录。"""
     directory = _archive_dir(root, package_id)
     try:
-        names = sorted(os.listdir(directory))
+        names = sorted(os.listdir(filesystem_path(directory)))
     except OSError:
         return ""
     for name in names:
         path = os.path.join(directory, name)
-        if not os.path.isfile(path) or not name.lower().endswith(".zip"):
+        if not os.path.isfile(filesystem_path(path)) or not name.lower().endswith(".zip"):
             continue
         try:
             if sha256_file(path) == digest:
@@ -623,7 +639,7 @@ class ManifestLock:
 
     def _is_stale(self) -> bool:
         try:
-            return (time.time() - os.path.getmtime(self.path)) > _LOCK_STALE
+            return (time.time() - os.path.getmtime(filesystem_path(self.path))) > _LOCK_STALE
         except OSError:
             return False
 
@@ -641,13 +657,13 @@ class ManifestLock:
         deadline = time.time() + max(0.0, timeout)
         while True:
             try:
-                self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                self.fd = os.open(filesystem_path(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
                 self._depth = 1
                 return True
             except FileExistsError:
                 if self._is_stale():
                     try:
-                        os.unlink(self.path)
+                        os.unlink(filesystem_path(self.path))
                     except OSError:
                         pass
                     continue
@@ -679,7 +695,7 @@ class ManifestLock:
             self.fd = None
         for _ in range(5):
             try:
-                os.unlink(self.path)
+                os.unlink(filesystem_path(self.path))
                 return
             except FileNotFoundError:
                 return
@@ -689,7 +705,7 @@ class ManifestLock:
         # 不做这一步的后果实测过：残留锁会让写入白等到 _LOCK_STALE，
         # 然后退化成无锁写入（丢更新的窗口就打开了）。
         try:
-            os.utime(self.path, (_LOCK_EPOCH, _LOCK_EPOCH))
+            os.utime(filesystem_path(self.path), (_LOCK_EPOCH, _LOCK_EPOCH))
         except OSError:
             pass
 
@@ -746,7 +762,7 @@ def _coerce_manifest(data, root: str) -> dict | None:
 def _read_manifest_file(path: str) -> dict | None:
     """读一份清单。**自己 open** —— 读不到要能区分于"不存在"。"""
     try:
-        with open(path, "rb") as stream:
+        with open(filesystem_path(path), "rb") as stream:
             raw = stream.read()
     except FileNotFoundError:
         return None
@@ -787,7 +803,7 @@ def save_manifest(root: str, data: dict) -> None:
     比极小概率的丢更新更糟（丢了更新最多丢一次状态迁移，文件写坏则资产失联）。
     """
     root = _ensure_root(root)
-    os.makedirs(root, exist_ok=True)
+    os.makedirs(filesystem_path(root), exist_ok=True)
     payload = _coerce_manifest(data, root)
     if payload is None:
         raise ModelStoreError("清单内容不是合法的 {schema, packages} 结构")
@@ -822,7 +838,7 @@ def _mutate(root: str, mutate) -> dict:
     另一边的记录抹掉）。
     """
     root = _ensure_root(root)
-    os.makedirs(root, exist_ok=True)
+    os.makedirs(filesystem_path(root), exist_ok=True)
     lock = manifest_lock(root)
     got = lock.acquire()
     try:
@@ -1002,7 +1018,7 @@ def _check_supported_format(filename: str, path: str) -> None:
                 f"本版本只支持 ZIP，请把原厂包另存为 ZIP 后再上传。")
 
     try:
-        with open(path, "rb") as stream:
+        with open(filesystem_path(path), "rb") as stream:
             head = stream.read(512)
     except OSError as exc:
         raise ModelStoreError(f"无法读取上传文件: {exc}") from exc
@@ -1042,17 +1058,17 @@ def save_archive(workspace: str, original_filename: str, source_path: str = "",
 
     # 共享模型库与 Workspace 存储使用相同的原子清单格式，但资产根可独立配置。
     root = _ensure_root(storage_root) if storage_root else store_root(workspace)
-    os.makedirs(os.path.join(root, ARCHIVES_DIRNAME), exist_ok=True)
+    os.makedirs(filesystem_path(os.path.join(root, ARCHIVES_DIRNAME)), exist_ok=True)
 
     original_filename = str(original_filename or "")
     stored_name = _safe_archive_name(original_filename)
 
     if source_path:
-        if not os.path.isfile(source_path):
+        if not os.path.isfile(filesystem_path(source_path)):
             raise ModelStoreError(f"上传文件不存在: {source_path}")
         _check_supported_format(original_filename, source_path)
         digest = sha256_file(source_path)
-        size = os.path.getsize(source_path)
+        size = os.path.getsize(filesystem_path(source_path))
         package_id = "pkg_" + digest[:16]
         prior = load_manifest(root).get("packages", {}).get(package_id)
         if isinstance(prior, dict) and prior.get("sha256") != digest:
@@ -1061,9 +1077,9 @@ def save_archive(workspace: str, original_filename: str, source_path: str = "",
         destination = (_archive_for_sha(root, package_id, digest)
                        or os.path.join(_archive_dir(root, package_id),
                                        f"sha256_{digest}.zip"))
-        os.makedirs(os.path.dirname(destination), exist_ok=True)
+        os.makedirs(filesystem_path(os.path.dirname(destination)), exist_ok=True)
 
-        if os.path.exists(destination):
+        if os.path.exists(filesystem_path(destination)):
             existing = sha256_file(destination)
             if existing != digest:
                 raise ModelStoreError(
@@ -1074,11 +1090,11 @@ def save_archive(workspace: str, original_filename: str, source_path: str = "",
         if source_path:
             tmp = destination + f".{os.getpid()}.{secrets.token_hex(4)}.tmp"
             try:
-                shutil.copyfile(source_path, tmp)
+                shutil.copyfile(filesystem_path(source_path), filesystem_path(tmp))
                 _replace_with_retry(tmp, destination)
             except BaseException:
                 try:
-                    os.unlink(tmp)
+                    os.unlink(filesystem_path(tmp))
                 except OSError:
                     pass
                 raise
@@ -1093,8 +1109,8 @@ def save_archive(workspace: str, original_filename: str, source_path: str = "",
         destination = (_archive_for_sha(root, package_id, digest)
                        or os.path.join(_archive_dir(root, package_id),
                                        f"sha256_{digest}.zip"))
-        os.makedirs(os.path.dirname(destination), exist_ok=True)
-        if os.path.exists(destination):
+        os.makedirs(filesystem_path(os.path.dirname(destination)), exist_ok=True)
+        if os.path.exists(filesystem_path(destination)):
             if sha256_file(destination) != digest:
                 raise ModelStoreError(
                     f"存档目录内已存在同名但内容不同的文件: {destination}。拒绝覆盖。")
@@ -1282,7 +1298,7 @@ def _open_zip(path: str) -> zipfile.ZipFile:
     "包坏了"必须说清是哪个文件坏了，而不是笼统的"导入失败"。
     """
     try:
-        with open(path, "rb") as stream:
+        with open(filesystem_path(path), "rb") as stream:
             head = stream.read(4)
     except OSError as exc:
         raise ModelStoreError(f"无法读取压缩包: {exc}") from exc
@@ -1290,7 +1306,7 @@ def _open_zip(path: str) -> zipfile.ZipFile:
         raise UnsafeArchive(
             f"不是有效的 ZIP（首字节 {head!r}）。文件可能已损坏或被截断。")
     try:
-        return zipfile.ZipFile(path, "r")
+        return zipfile.ZipFile(filesystem_path(path), "r")
     except zipfile.BadZipFile as exc:
         raise UnsafeArchive(f"ZIP 中央目录无法读取（文件损坏或被截断）: {exc}") from exc
     except zipfile.LargeZipFile as exc:
@@ -1900,7 +1916,7 @@ def scan_archive(root: str, package_id: str) -> dict:
     root = _ensure_root(root)
     record = get_package(root, package_id)
     archive_path = _abs_from_rel(root, record.get("archive_relpath"))
-    if not archive_path or not os.path.isfile(archive_path):
+    if not archive_path or not os.path.isfile(filesystem_path(archive_path)):
         raise ModelStoreError(
             f"原始 ZIP 不存在: {archive_path or record.get('archive_relpath')}")
 
@@ -1988,34 +2004,35 @@ def _commit_dir(staging: str, target: str) -> None:
     被别的模块当成完整资产去挂接。
     """
     parent = os.path.dirname(target)
-    os.makedirs(parent, exist_ok=True)
-    if not os.path.exists(target):
+    os.makedirs(filesystem_path(parent), exist_ok=True)
+    if not os.path.exists(filesystem_path(target)):
         try:
-            os.replace(staging, target)
+            os.replace(filesystem_path(staging), filesystem_path(target))
             return
         except OSError:
             pass
     else:
         # 重解压：先把旧目录挪开再换。挪不开就只能退避复制。
         trash = os.path.join(_tmp_dir_of(target), f"old_{secrets.token_hex(6)}")
-        os.makedirs(os.path.dirname(trash), exist_ok=True)
+        os.makedirs(filesystem_path(os.path.dirname(trash)), exist_ok=True)
         try:
-            os.replace(target, trash)
+            os.replace(filesystem_path(target), filesystem_path(trash))
         except OSError:
             trash = ""
         try:
-            os.replace(staging, target)
+            os.replace(filesystem_path(staging), filesystem_path(target))
         except OSError:
             if trash:
                 try:
-                    os.replace(trash, target)
+                    os.replace(filesystem_path(trash), filesystem_path(target))
                 except OSError:
                     pass
-            shutil.copytree(staging, target)
-            shutil.rmtree(staging, ignore_errors=True)
+            shutil.copytree(filesystem_path(staging, tree=True),
+                            filesystem_path(target, tree=True))
+            shutil.rmtree(filesystem_path(staging, tree=True), ignore_errors=True)
         else:
             if trash:
-                shutil.rmtree(trash, ignore_errors=True)
+                shutil.rmtree(filesystem_path(trash, tree=True), ignore_errors=True)
         return
 
     # target 不存在但 rename 失败（跨盘 / 被占用）：退避后复制到临时名再改名。
@@ -2023,15 +2040,16 @@ def _commit_dir(staging: str, target: str) -> None:
     last: OSError | None = None
     for _ in range(10):
         try:
-            shutil.copytree(staging, staging2)
-            os.replace(staging2, target)
-            shutil.rmtree(staging, ignore_errors=True)
+            shutil.copytree(filesystem_path(staging, tree=True),
+                            filesystem_path(staging2, tree=True))
+            os.replace(filesystem_path(staging2), filesystem_path(target))
+            shutil.rmtree(filesystem_path(staging, tree=True), ignore_errors=True)
             return
         except PermissionError as exc:
             last = exc
             _retry_sleep()
         except OSError:
-            shutil.rmtree(staging2, ignore_errors=True)
+            shutil.rmtree(filesystem_path(staging2, tree=True), ignore_errors=True)
             raise
     if last is not None:
         raise last
@@ -2057,10 +2075,11 @@ def _extract_one(archive: zipfile.ZipFile, info: zipfile.ZipInfo,
     # 二次确认落盘路径没有跑出暂存目录（纵深防御：即便规范化逻辑被改坏）
     if not destination.startswith(os.path.abspath(staging) + os.sep):
         raise UnsafeArchive(f"落盘路径越界: {relative}")
-    os.makedirs(os.path.dirname(destination), exist_ok=True)
+    os.makedirs(filesystem_path(os.path.dirname(destination)), exist_ok=True)
 
     written = 0
-    with archive.open(info) as source, open(destination, "wb") as out:
+    with (archive.open(info) as source,
+          open(filesystem_path(destination), "wb") as out):
         while True:
             chunk = source.read(1024 * 256)
             if not chunk:
@@ -2102,13 +2121,13 @@ def extract_package(root: str, package_id: str, limits: dict = None,
 
     record = get_package(root, package_id)
     archive_path = _abs_from_rel(root, record.get("archive_relpath"))
-    if not archive_path or not os.path.isfile(archive_path):
+    if not archive_path or not os.path.isfile(filesystem_path(archive_path)):
         raise ModelStoreError(f"原始 ZIP 不存在，无法解压: {package_id}")
 
     set_state(root, package_id, STATE_INSPECTING)
 
     staging = os.path.join(_tmp_dir(root), f"x_{package_id}_{secrets.token_hex(6)}")
-    os.makedirs(staging, exist_ok=False)
+    os.makedirs(filesystem_path(staging), exist_ok=False)
     counters = {"bytes": 0, "files": 0}
     detected_kind = None
     try:
@@ -2125,9 +2144,8 @@ def extract_package(root: str, package_id: str, limits: dict = None,
                 if is_dir:
                     directories.add(relative)
             for relative in sorted(directories):
-                os.makedirs(os.path.join(staging,
-                                         relative.replace("/", os.sep)),
-                            exist_ok=True)
+                folder = os.path.join(staging, relative.replace("/", os.sep))
+                os.makedirs(filesystem_path(folder), exist_ok=True)
             for info, relative, is_dir in plan:
                 if is_dir:
                     continue
@@ -2143,11 +2161,11 @@ def extract_package(root: str, package_id: str, limits: dict = None,
         # 取消不是故障：暂存产物清掉、状态**不**标 failed，让编排层去标
         # cancelled（标 failed 会让界面显示"失败"，用户会以为包坏了）。
         if staging:
-            shutil.rmtree(staging, ignore_errors=True)
+            shutil.rmtree(filesystem_path(staging, tree=True), ignore_errors=True)
         raise
     except (UnsafeArchive, zipfile.BadZipFile, ModelStoreError, OSError) as exc:
         if staging:
-            shutil.rmtree(staging, ignore_errors=True)
+            shutil.rmtree(filesystem_path(staging, tree=True), ignore_errors=True)
         message = f"{type(exc).__name__}: {exc}"
         try:
             set_state(root, package_id, STATE_FAILED, error=message)
@@ -2229,7 +2247,7 @@ def parse_touchstone_header(path: str, read_limit: int | None = None) -> dict:
         result["ports_source"] = "unknown(.ts 无法从文件名确定端口数)"
 
     try:
-        with open(path, "rb") as stream:
+        with open(filesystem_path(path), "rb") as stream:
             raw = stream.read(max(0, read_limit))
     except OSError as exc:
         result["notes"].append(f"无法读取文件: {exc}")
@@ -2500,7 +2518,7 @@ def index_models(root: str, package_id: str,
     record = get_package(root, package_id)
     extract_rel = record.get("extract_relpath")
     base = _abs_from_rel(root, extract_rel)
-    if not extract_rel or not base or not os.path.isdir(base):
+    if not extract_rel or not base or not os.path.isdir(filesystem_path(base)):
         raise ModelStoreError(
             f"尚未解压，无法建立型号索引: {package_id}（extract_relpath 为空或目录不存在）")
 
@@ -2512,22 +2530,23 @@ def index_models(root: str, package_id: str,
     kit_root = attach.get("kit_root") or ""
     if not kit_root:
         try:
-            entries = sorted(n for n in os.listdir(base) if not n.startswith("."))
+            entries = sorted(n for n in os.listdir(filesystem_path(base)) if not n.startswith("."))
         except OSError:
             entries = []
         directories = [n for n in entries
-                       if os.path.isdir(os.path.join(base, n))]
+                       if os.path.isdir(filesystem_path(os.path.join(base, n)))]
         if len(directories) == 1:
             kit_root = directories[0]
 
     vendor = record.get("vendor")
     touchstone_files: list = []
     component_files: list = []
-    for dirpath, dirnames, filenames in os.walk(base):
+    walk_root = filesystem_path(base, tree=True)
+    for dirpath, dirnames, filenames in os.walk(walk_root):
         dirnames.sort()
         for filename in sorted(filenames):
             absolute = os.path.join(dirpath, filename)
-            relative = os.path.relpath(absolute, base).replace(os.sep, "/")
+            relative = os.path.relpath(absolute, walk_root).replace(os.sep, "/")
             if _TOUCHSTONE_RE.search(filename):
                 touchstone_files.append((absolute, relative))
             elif filename.lower().endswith((".atf", ".ael")):
@@ -2751,7 +2770,7 @@ def _missing_against(data: dict, root: str) -> list:
             if not relative:
                 continue
             absolute = _abs_from_rel(root, relative)
-            if not absolute or not os.path.exists(absolute):
+            if not absolute or not os.path.exists(filesystem_path(absolute)):
                 missing.append({
                     "package_id": pid,
                     "field": field,
@@ -2807,7 +2826,7 @@ def relocate(root: str, new_workspace: str) -> dict:
         "old_root": root,
         "new_root": new_root,
         "workspace_changed": os.path.normcase(root) != os.path.normcase(new_root),
-        "manifest_exists": os.path.isfile(_manifest_path(new_root)),
+        "manifest_exists": os.path.isfile(filesystem_path(_manifest_path(new_root))),
         "verified": 0,
         "missing": [],
     }
@@ -2817,7 +2836,7 @@ def relocate(root: str, new_workspace: str) -> dict:
                        "missing": report["missing"]})
         return result
 
-    if not os.path.isdir(new_root):
+    if not os.path.isdir(filesystem_path(new_root)):
         # 没有资产目录也要把"缺了什么"逐条列出来：用户看到清单才知道要搬哪些
         # 文件。只给一句"目录不存在"，用户得自己翻 manifest.json 才知道
         # 原来这里存过东西。
@@ -2836,7 +2855,7 @@ def relocate(root: str, new_workspace: str) -> dict:
         data["relocated_at"] = utc_now()
         return data
 
-    if os.path.isfile(_manifest_path(new_root)):
+    if os.path.isfile(filesystem_path(_manifest_path(new_root))):
         _mutate(new_root, mutate)
         report = verify_references(new_root)
         result.update({"ok": report["ok"], "verified": report["checked"],
@@ -2866,8 +2885,8 @@ def _delete_package_files(root: str, package_id: str) -> bool:
         return False
     removed = False
     for directory in (_archive_dir(root, package_id), _extract_dir(root, package_id)):
-        if os.path.isdir(directory):
-            shutil.rmtree(directory, ignore_errors=True)
+        if os.path.isdir(filesystem_path(directory)):
+            shutil.rmtree(filesystem_path(directory, tree=True), ignore_errors=True)
             removed = True
     return removed
 
