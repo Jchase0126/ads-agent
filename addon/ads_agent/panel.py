@@ -356,7 +356,7 @@ def _draw_icon(name: str, color: str, size: int = 16):
 
 _SOURCE_NAMES = {"official": "官方文档", "configured": "此模型的手动设置",
                  "unknown": "未确认"}
-# 契约 docs/context-usage-spec.md §4：能到面板的 token 字段一律先按
+# 契约 docs/specs/context-usage-spec.md §4：能到面板的 token 字段一律先按
 # 「int 且非 bool 且 >= 0」校验 —— 非法值置 None，绝不用 0 冒充缺失。
 _USAGE_TOKEN_FIELDS = ("prompt_tokens", "completion_tokens", "total_tokens",
                        "cache_hit_tokens", "cache_miss_tokens", "cached_tokens",
@@ -1131,15 +1131,40 @@ def _unauthorized_hint() -> str:
 # HTTP workers
 # ---------------------------------------------------------------------------
 
+# RF 双模式设计策略选项：(显示文案, 协议值, 说明)
+_DESIGN_MODE_ITEMS = (
+    ("自动模式", "auto", "先走模式一拓扑库检索与排列组合，判定不可达时自动升级到模式二探索边界"),
+    ("拓扑库", "library", "模式一：仅限常用拓扑库检索、排列组合与参数寻优"),
+    ("探索边界", "explore", "模式二：跳过库限制，在物理护栏保护下直接探索陌生拓扑结构与可达域边界"),
+)
+_VALID_DESIGN_MODES = tuple(code for _, code, _ in _DESIGN_MODE_ITEMS)
+
+
+def _normalize_design_mode(value) -> str:
+    if isinstance(value, str):
+        mode = value.strip().lower()
+        if mode in _VALID_DESIGN_MODES:
+            return mode
+    return "auto"
+
+
 class ChatWorker(QThread):
     event_received = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, messages: list, allow_python: bool, model: str, parent=None):
+    def __init__(
+        self,
+        messages: list,
+        allow_python: bool,
+        model: str,
+        parent=None,
+        design_mode: str = "auto",
+    ):
         super().__init__(parent)
         self._messages = messages
         self._allow_python = allow_python
         self._model = model
+        self._design_mode = _normalize_design_mode(design_mode)
         self._stop = threading.Event()
         # 正在读取的 HTTP 响应：停止时主动关掉它。不关的话，读取线程会卡在
         # read1() 里直到后端发下一个 keepalive（15s）或最坏等满 1800s。
@@ -1187,16 +1212,18 @@ class ChatWorker(QThread):
             # 不管后端有没有回执，本地读取线程都要马上收工
             self._release_socket()
 
+    def _build_payload(self) -> dict:
+        return {
+            "messages": self._messages,
+            "allow_python": self._allow_python,
+            "model": self._model,
+            "design_mode": self._design_mode,
+            "turn_id": self.turn_id,
+        }
+
     def run(self):
         url = _backend_base() + "/chat"
-        body = json.dumps(
-            {
-                "messages": self._messages,
-                "allow_python": self._allow_python,
-                "model": self._model,
-                "turn_id": self.turn_id,
-            }
-        ).encode("utf-8")
+        body = json.dumps(self._build_payload()).encode("utf-8")
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
         headers.update(_auth_header())
         req = urllib.request.Request(
@@ -2301,6 +2328,29 @@ class AgentPanelWidget(QWidget):
         self.allow_python.setChecked(True)
         self.allow_python.setToolTip("允许 Agent 在 ADS 进程内执行任意 Python（run_python 工具）")
         foot.addWidget(self.allow_python)
+        self._design_mode_user_set = False
+        self.design_mode_combo = QComboBox()
+        self.design_mode_combo.setObjectName("chat.design_mode")
+        self.design_mode_combo.setAccessibleName("设计模式")
+        self.design_mode_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.design_mode_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents
+        )
+        self.design_mode_combo.setSizePolicy(
+            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
+        )
+        for idx, (label, code, desc) in enumerate(_DESIGN_MODE_ITEMS):
+            self.design_mode_combo.addItem(label, code)
+            self.design_mode_combo.setItemData(idx, desc, Qt.ItemDataRole.ToolTipRole)
+        self.design_mode_combo.setCurrentIndex(0)
+        self.design_mode_combo.setToolTip(
+            "RF 设计模式：\n"
+            "• 自动模式：先走模式一拓扑库检索与排列组合，判定不可达时自动升级到模式二探索边界\n"
+            "• 拓扑库：模式一，仅限常用拓扑库检索、排列组合与参数寻优\n"
+            "• 探索边界：模式二，跳过库限制，在物理护栏保护下直接探索陌生拓扑结构与可达域边界"
+        )
+        self.design_mode_combo.activated.connect(self._on_design_mode_activated)
+        foot.addWidget(self.design_mode_combo)
         self.model_shortcut = QPushButton()
         self.model_shortcut.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.model_shortcut.setToolTip("当前模型 · 点击切换")
@@ -3382,10 +3432,13 @@ class AgentPanelWidget(QWidget):
         self._reflow_saved_model_rows()
         self._update_project_context()
         # 窄面板：剪掉/复制/粘贴按钮让位（快捷键 Ctrl+X/C/V 仍可用）
-        compact = 0 < w < U.px(760)
+        compact = 0 < w < U.px(860)
         for button in (self.cut_btn, self.copy_btn, self.paste_btn):
             button.setVisible(not compact)
-        self.allow_python.setVisible(w > U.px(640))
+        self.allow_python.setVisible(w > U.px(720))
+        if getattr(self, "design_mode_combo", None) is not None:
+            self.design_mode_combo.setMaximumWidth(U.px(96))
+            self.design_mode_combo.setVisible(w == 0 or w >= U.px(390))
         self._update_model_shortcut()
         # 宽度变了 -> 输入框的内容换行数也变了，重新贴合高度
         self._fit_input_height()
@@ -3886,6 +3939,27 @@ class AgentPanelWidget(QWidget):
             f"QCheckBox{{color:{pal['subtle']}; font-size:{U.fs('tiny')}px;"
             f"spacing:{U.px(6)}px;background:transparent;}}" + U.indicator_css(pal) + base
         )
+        if getattr(self, "design_mode_combo", None) is not None:
+            mode_arrow = U.icon_path("chevron", pal["subtle"])
+            self.design_mode_combo.setMaximumWidth(U.px(96))
+            self.design_mode_combo.setStyleSheet(
+                f"QComboBox{{background:{pal['card_bg']};color:{pal['text']};"
+                f"border:1px solid {pal['card_border']};border-radius:{U.R('sm')}px;"
+                f"padding:{U.px(4)}px {U.px(18)}px {U.px(4)}px {U.px(8)}px;"
+                f"min-height:{U.px(18)}px;max-height:{U.px(30)}px;"
+                f"font-size:{U.fs('tiny')}px;{base}}}"
+                f"QComboBox:hover{{background:{pal['accent_soft']};"
+                f"border-color:{pal['accent']};color:{pal['accent']};}}"
+                f"QComboBox:focus{{border-color:{pal['accent']};}}"
+                f"QComboBox::drop-down{{border:none;width:{U.px(18)}px;}}"
+                f"QComboBox::down-arrow{{image:url(\"{mode_arrow}\");"
+                f"width:{U.px(10)}px;height:{U.px(10)}px;}}"
+                f"QComboBox QAbstractItemView{{background:{pal['input_bg']};"
+                f"color:{pal['text']};border:1px solid {pal['input_border']};"
+                f"border-radius:{U.R('sm')}px;padding:{U.px(4)}px;"
+                f"selection-background-color:{pal['accent_soft']};"
+                f"selection-color:{pal['accent']};font-size:{U.fs('tiny')}px;{base}}}"
+            )
         self.status.setStyleSheet(
             f"color:{pal['subtle']}; font-size:{U.fs('tiny')}px;"
             "background:transparent;" + base
@@ -4711,6 +4785,9 @@ class AgentPanelWidget(QWidget):
             self._sim_timeout = int(data.get("sim_timeout") or self._sim_timeout)
         except (TypeError, ValueError):
             pass
+        raw_mode = data.get("design_mode")
+        if isinstance(raw_mode, str) and not getattr(self, "_design_mode_user_set", False):
+            self._set_design_mode(raw_mode)
         self.base_url_edit.setText(data.get("base_url", ""))
         if isinstance(data.get("model"), str):
             self._active_model = data["model"]
@@ -4740,11 +4817,43 @@ class AgentPanelWidget(QWidget):
             target.setFocus()
             QTimer.singleShot(0, self.reflow)
 
+    def current_design_mode(self) -> str:
+        """返回当前选中的 RF 设计模式（auto / library / explore）。never-raise，缺省回落 auto。"""
+        try:
+            combo = getattr(self, "design_mode_combo", None)
+            if combo is None:
+                return "auto"
+            return _normalize_design_mode(combo.currentData())
+        except BaseException:  # noqa: BLE001 — never-raise 契约
+            return "auto"
+
+    def _set_design_mode(self, mode) -> None:
+        """按协议值切换设计模式下拉框（不触发用户手动标记）。never-raise。"""
+        try:
+            combo = getattr(self, "design_mode_combo", None)
+            if combo is None:
+                return
+            normalized = _normalize_design_mode(mode)
+            idx = combo.findData(normalized)
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+        except BaseException:  # noqa: BLE001
+            pass
+
+    def _on_design_mode_activated(self, _index: int = 0) -> None:
+        try:
+            self._design_mode_user_set = True
+        except BaseException:  # noqa: BLE001
+            pass
+
     def _update_model_shortcut(self, *_):
         model = (self._active_model or "选择模型") if self._active_provider_enabled() else "供应商已停用"
         controls = U.px(150)
         if not self.allow_python.isHidden():
-            controls += U.px(85)
+            controls += U.px(120)
+        if getattr(self, "design_mode_combo", None) is not None and not self.design_mode_combo.isHidden():
+            mode_w = max(self.design_mode_combo.sizeHint().width(), U.px(88))
+            controls += min(mode_w, U.px(96)) + U.P("sm")
         if not self.cut_btn.isHidden():
             controls += U.px(108)
         self.model_shortcut.setMaximumWidth(max(U.px(64), min(U.px(220), self.input_frame.width() - controls)))
@@ -6592,9 +6701,21 @@ class AgentPanelWidget(QWidget):
         self._context_generated[key] = 0
         self._sync_context_usage()
 
-        self._worker = ChatWorker(
-            list(self.history), self.allow_python.isChecked(), self._active_model
-        )
+        mode = self.current_design_mode()
+        try:
+            self._worker = ChatWorker(
+                list(self.history),
+                self.allow_python.isChecked(),
+                self._active_model,
+                design_mode=mode,
+            )
+        except TypeError as exc:
+            if "design_mode" not in str(exc):
+                raise
+            # 兼容既有测试里只接受 (messages, allow_python, model, parent=None) 的替身
+            self._worker = ChatWorker(
+                list(self.history), self.allow_python.isChecked(), self._active_model
+            )
         # 用默认参数把项目名绑进回调 —— 用户中途切换项目不会改变这一轮的目标项目
         self._worker.event_received.connect(lambda ev, p=project: self._on_event(ev, p))
         self._worker.failed.connect(lambda msg, p=project: self._on_failed(msg, p))

@@ -13,9 +13,11 @@ The panel receives a stream of JSON events (SSE):
 
 from __future__ import annotations
 
+import ast
 import json
 import math
 import os
+import threading
 import time
 import traceback
 
@@ -42,8 +44,28 @@ except ImportError:  # pragma: no cover — 安装包缺文件时给出可诊断
 
 log = adslog.get("backend.agent")
 
+# 版本标记（2026-11-06 事故复盘）：事故当晚磁盘代码已修复、但运行中的
+# 后端还是 08:30 启动的旧代码 —— 从面板表现无法判断进程里跑的是哪版。
+# 此后每次管道改动都在 import 时打一条带日期版本的日志，backend.log
+# 一眼可查（测试 import 时也会打，无害）。测试侧断言本常量存在。
+PIPELINE_VERSION = "agent 工具链管道 2026-11-29a（步数预算退居安全带：停滞检测 + 上下文交接自动续跑）"
+log.info(PIPELINE_VERSION)
+
 MAX_SUMMARY_CHARS = 1200
-DEFAULT_MAX_STEPS = 30
+# 默认 300（2026-11-29：原 60）：固定步数上限不再是日常约束，只是模型失控时的
+# 安全带。日常的"该不该停"改由两样东西判断：
+#   * 停滞检测 —— 连续若干步重复同样的调用且结果不变（没有任何新信息）才介入；
+#   * 上下文交接 —— 上下文满了不结束本轮，把较早的操作整理成账本自动续跑。
+# 实测依据：52% 的回合跑进 30 步预警区、用户被迫连发"继续"，而"继续"会丢掉全部
+# 工具结果；真正的约束是上下文撑不住长任务，不是步数本身。
+DEFAULT_MAX_STEPS = 300
+# 单轮最长运行时间（秒，安全带；0 = 不限）。
+DEFAULT_TURN_TIME_LIMIT_S = 3600.0
+# 停滞检测：连续多少步"没有新信息"先提醒、再强制收尾。
+DEFAULT_STALL_WARN_STEPS = 4
+DEFAULT_STALL_STOP_STEPS = 8
+# 上下文交接账本的上限（字符）：账本只保留最近这么多记录，更早的省略。
+DEFAULT_HANDOFF_BUDGET_CHARS = 12000
 
 # 预算预警分级（2026-10-12）：阈值随 max_tool_steps 比例缩放 —— 固定
 # "剩 4 步"在 30 步预算下合适，但预算调到 60/100 步（大任务拓展算力）
@@ -64,6 +86,161 @@ def budget_warn_levels(max_steps: int) -> tuple:
     if hard >= soft:
         hard = max(1, soft - 1)
     return soft, hard
+
+
+# ---------------------------------------------------------------------------
+# 只读工具并行白名单（2026-11-28 F1；2026-12-01 废除前缀规则，改显式全集）
+# ---------------------------------------------------------------------------
+# 前缀规则（list_/get_ 开头自动放行）已废除：未来新增同前缀的写工具会被误
+# 并行。现在只有显式列入 _PARALLEL_READ_ONLY_TOOLS 的工具才有并行资格——
+# 新增工具必须逐个对照 tools.py TOOLS 表核实后显式加入，绝不按名字前缀推断。
+# 入选判定（为什么这么选）：
+#   * 无副作用：不写设计/工作区/模型资产、不落盘、不触发仿真、不执行任意
+#     Python；只收目录/信息类只读查询（list_* / get_* / search_* 已逐个
+#     对照 TOOLS 表的 description 核实）；
+#   * 并发安全：ADS 派发走 tools.call（urllib 每次调用新建 Request，无
+#     模块级共享连接）；rf 三件套走 mcp_bridge 子进程桥的纯查询；
+#   * 会话态工具绝不并入：open_workspace / open_schematic / open_vendor_palette
+#     / open_in_drawio 虽不落盘，但改变 ADS 会话的当前工作区/打开视图，
+#     并发互踩；create_workspace 同理排除；
+#   * 写/仿真/导入类绝不并入：build_schematic、set_design_variables、
+#     run_simulation、run_python、run_optimization、run_design_optimization、
+#     run_compute、publish_*、import_*、save_*、annotate_rf_chain 等；
+#   * 只收 TOOLS 表里真实暴露给模型的工具名：内部工具（如 design_fingerprint，
+#     仅 agent 内部调用、不在对模型的 schema 里）不经 _parallel_safe_tool，
+#     不在此列——集合里每个名字都必须能在 TOOLS 表找到。
+_PARALLEL_READ_ONLY_TOOLS = frozenset({
+    # ADS 端纯查询
+    "list_workspaces", "list_designs", "get_workspace_info",
+    "get_design_variables", "check_connections", "audit_rf",
+    "read_dataset", "read_traces",
+    # 模型包 / 原厂库 / 器件模型库 / 手册提取的只读检索
+    "list_shared_model_packages", "search_shared_models",
+    "list_model_packages", "list_vendor_models", "get_vendor_model_info",
+    "search_model_parts", "search_model_library", "get_model_revision",
+    "get_device_model", "get_datasheet", "list_datasheet_curves",
+    # 本地 rftools 计算器（mcp_bridge 子进程桥，纯查询）
+    "rf_quick_calc", "rf_calc_info", "list_rf_calculators",
+    # 模式一 / 模式二纯只读本地计算工具
+    "search_topologies", "get_topology", "evaluate_circuit",
+    "generate_build_plan", "explain_rf_effects", "check_circuit_invariants",
+    # 物理极限闭式查询（Bode-Fano / 阶数-衰减 / MAG-MSG；backend/rf_limits.py 纯函数）
+    "rf_physical_limits",
+})
+
+
+def _parallel_safe_tool(name: str) -> bool:
+    """该工具是否可与其他只读工具并行执行（2026-11-28 F1）。
+
+    2026-12-01 起废除 list_/get_ 前缀规则，只认显式白名单；新增工具必须
+    显式加入 _PARALLEL_READ_ONLY_TOOLS 才有并行资格。
+    """
+    return name in _PARALLEL_READ_ONLY_TOOLS
+
+
+# ---------------------------------------------------------------------------
+# tools.call 签名探测缓存（2026-11-28 F6）
+# ---------------------------------------------------------------------------
+
+_TOOLS_CALL_ACCEPTS_JOB_ID: bool | None = None
+
+
+def _probe_tools_call_accepts_job_id() -> bool:
+    import inspect
+    try:
+        params = inspect.signature(tools_mod.call).parameters
+        return ("job_id" in params
+                or any(p.kind is inspect.Parameter.VAR_KEYWORD
+                       for p in params.values()))
+    except (TypeError, ValueError):   # C 扩展 / 无签名可查
+        return True
+
+
+def _tools_call_accepts_job_id(refresh: bool = False) -> bool:
+    """tools.call 是否接受 job_id 形参（进程内缓存，2026-11-28 F6）。
+
+    每次工具调用都 inspect.signature 全量扫描纯属浪费；进程内 tools_mod.call
+    不会换。refresh=True 供 TypeError 兜底路径重新探测——测试替身的签名
+    可能与缓存不符（见 _dispatch_tool 的兜底分支）。
+    """
+    global _TOOLS_CALL_ACCEPTS_JOB_ID
+    if refresh or _TOOLS_CALL_ACCEPTS_JOB_ID is None:
+        _TOOLS_CALL_ACCEPTS_JOB_ID = _probe_tools_call_accepts_job_id()
+    return _TOOLS_CALL_ACCEPTS_JOB_ID
+
+
+# ---------------------------------------------------------------------------
+# mcp 可用性探测缓存（2026-11-28 F3）
+# ---------------------------------------------------------------------------
+
+_MCP_PROBE_CACHE: tuple | None = None   # (node_fn, script_fn, env, node_ok)
+
+
+def _mcp_available_cached() -> bool:
+    """mcp_bridge.available() 的探测缓存（2026-11-28 F3）。
+
+    available() 的开销在 _node_exe 的 shutil.which 扫 PATH，且探测结论在
+    进程内几乎不变 —— 这部分值得缓存。但**不能按结果盲目缓存**：
+    test_mcp_bridge 证明 node / 服务器脚本都可能在 Turn 中途变化（装好
+    rftools-mcp 后工具要立即出现；node 消失后工具要立即撤下）。所以缓存
+    键带「探测函数对象身份 + ADS_AGENT_NODE 环境值」：生产环境里两者恒定
+    → 整个进程只扫一次 PATH；任何一方被替换（测试 patch、环境变更）→
+    身份不匹配 → 自动重新探测，语义与每次直调 available() 完全一致。
+    脚本存在性（_server_script，几次 os.path.isfile，微秒级）每次实查，
+    不缓存 —— 它正是「中途安装」的翻转点。
+    探测函数若被重构移除，退回无缓存的 available() 全量检查（只慢不错）。
+    """
+    import mcp_bridge
+    global _MCP_PROBE_CACHE
+    try:
+        probe_node = mcp_bridge._node_exe
+        probe_script = mcp_bridge._server_script
+        mcp_error = mcp_bridge.McpBridgeError
+    except AttributeError:            # 桥内部结构变了 → 退回全量检查
+        return bool(mcp_bridge.available())
+    env = os.environ.get("ADS_AGENT_NODE") or ""
+    if (_MCP_PROBE_CACHE is None
+            or _MCP_PROBE_CACHE[0] is not probe_node
+            or _MCP_PROBE_CACHE[1] is not probe_script
+            or _MCP_PROBE_CACHE[2] != env):
+        try:
+            probe_node()
+            node_ok = True
+        except mcp_error:
+            node_ok = False
+        # 持有函数对象引用：防止其 id 被新对象复用导致身份误判。
+        _MCP_PROBE_CACHE = (probe_node, probe_script, env, node_ok)
+    if not _MCP_PROBE_CACHE[3]:
+        return False
+    try:
+        probe_script()
+        return True
+    except mcp_error:
+        return False
+
+
+def _prune_result_for_summary(value, _depth: int = 0):
+    """UI 摘要浅剪枝（2026-11-28 F6）：只替大容器/长字符串，保结构与标量。
+
+    为什么先按原样序列化、超长才剪：绝大多数工具结果很小，原样序列化即
+    零行为变化；只有 read_traces / 数据集这类大结果才付出剪枝代价——过去
+    硬截 1200 字，截断预算全花在点坐标上，面板摘要看不到 ok/error 与关键
+    标量。剪枝仅作用于 emit 的 tool_result.summary 与 debug 日志；回填
+    messages 的工具消息走 _summarize_tool_result / _compress_trace_result，
+    语义不变。
+    """
+    if _depth > 4:                       # 防御深嵌套；正常结果 ≤3 层
+        return "…"
+    if isinstance(value, dict):
+        return {k: _prune_result_for_summary(v, _depth + 1)
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        if len(value) > 8:
+            return f"<{len(value)} items>"
+        return [_prune_result_for_summary(v, _depth + 1) for v in value]
+    if isinstance(value, str) and len(value) > 200:
+        return f"{value[:120]}…(共 {len(value)} 字)"
+    return value
 
 
 BUDGET_HINT_SOFT = """\
@@ -88,6 +265,112 @@ FINALIZE_HINT = """\
 不要再输出任何工具调用或代码块占位，直接给结论。
 """
 
+# 预算自动延长（2026-11-09）：预算自然耗尽且本轮跑过仿真时注入。
+# 与两级预警不同，这条说的是「预算变多了」，数字是延长后的新口径。
+EXTEND_HINT = """\
+【预算延长】本轮步数预算已自动延长 {steps} 步（现共 {total} 步）——
+因为任务里已经跑过仿真，允许继续完成当前迭代。请：
+- 继续完成尚未收敛的仿真迭代，把可并行的动作合并到同一轮调用里；
+- 不要重复已成功或已确认的步骤；延长只有这一次，请尽快收敛给出结论。
+"""
+
+# 停滞检测（2026-11-29）：连续若干步重复同样的调用且结果不变时注入。
+# 与按步数的预警不同，这条说的是「你在原地打转」，与用了多少步无关。
+STALL_HINT = """\
+【停滞提醒】最近 {steps} 步都在重复已经做过的调用，而且结果没有变化，没有带来新信息。请：
+- 不要再用同样的参数调用同样的工具；换做法（换参数、换工具、或拆成更小的步骤）；
+- 如果该做的都已经做过，就基于已有结果直接给出结论或卡点说明；
+- 再连续重复下去，本轮会被判定为停滞并停止新增操作。
+"""
+
+HANDOFF_MARK = "【任务交接】"
+
+HANDOFF_HEADER = HANDOFF_MARK + """\
+上下文接近上限，本轮较早的操作已整理成下面的账本（结果是截断摘要）；
+本轮的用户需求和最近的消息原样保留。请接着完成任务：
+- 账本里已经做过的调用不要重复；同一件事以最近的消息为准；
+- 设计名、数据集、作业编号等以账本和最近消息里出现过的真实名称为准，不要凭印象编造。
+"""
+
+# 系统在本轮插入的提示消息都以「【」开头：进账本时跳过（它们不是对话内容）。
+_SYSTEM_HINT_PREFIXES = ("【步数提醒】", "【预算延长】", "【停滞提醒】",
+                         "【上下文压缩】", HANDOFF_MARK)
+
+
+def _clip_text(text, limit: int) -> str:
+    """压平空白并截断（给账本用：一行一条，不保留换行与缩进）。"""
+    flat = " ".join(str(text or "").split())
+    return flat if len(flat) <= limit else flat[:limit] + "…"
+
+
+def _short_args(raw, limit: int = 120) -> str:
+    """工具参数 → 规范化的短文本（键排序；limit 给大值时即停滞检测的判据键）。"""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return _clip_text(raw, limit)
+    try:
+        text = json.dumps(raw, ensure_ascii=False, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        text = str(raw)
+    return _clip_text(text, limit)
+
+
+def _ledger_entries(dropped: list) -> list:
+    """被挤出上下文的消息 → 与 dropped 逐条对应的 (对话背景条目, 操作记录条目)。
+
+    必须整批处理：tool 消息自己不带工具名，要靠 owner assistant 的 tool_calls
+    建 tool_call_id → 调用名 的映射。分两类是因为时效不同：对话背景（用户
+    说过什么、助手答过什么）条数少、长期有用；操作记录（调用 → 结果）条数
+    多、越新越重要。装进账本时各自限额，操作记录再多也挤不掉对话背景。
+    """
+    calls, out = {}, []
+    for m in dropped:
+        role = m.get("role")
+        content = str(m.get("content") or "")
+        context, operations = [], []
+        if role == "assistant":
+            for tc in m.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                calls[tc.get("id")] = f"{fn.get('name', '?')}({_short_args(fn.get('arguments'))})"
+            if content.strip():
+                context.append("助手: " + _clip_text(content, 300))
+        elif role == "tool":
+            operations.append(
+                f"{calls.get(m.get('tool_call_id'), '调用')} → {_clip_text(content, 360)}")
+        elif role == "user":
+            if not content.startswith(_SYSTEM_HINT_PREFIXES):
+                context.append("用户: " + _clip_text(content, 240))
+                # 系统插入的提醒（步数/停滞/延长）不是对话内容，不进账本
+        out.append((context, operations))
+    return out
+
+
+def _most_recent_within(entries: list, cap: int) -> tuple:
+    """从最新往前取条目，总长（含每条 2 字符的列表前缀）不超过 cap → (条目, 省略数)。"""
+    lines, used = [], 0
+    for entry in reversed(entries):
+        if used + len(entry) + 2 > cap:
+            break
+        lines.insert(0, entry)
+        used += len(entry) + 2
+    return lines, len(entries) - len(lines)
+
+# 强提醒后从工具表里移除的「枚举/检索」类工具（2026-11-09）：收尾阶段再
+# 做发现/检索几乎必然挤占最后的收敛动作，物理移除比口头劝阻可靠。
+# 只列纯只读枚举/搜索类 —— 读数据（read_dataset / read_traces）、基本环境
+# 信息（get_workspace_info / get_design_variables）与全部写/仿真/计算类
+# 工具都保留，避免「想读结果却没工具」的收尾死局。
+_EXPLORATORY_TOOLS = frozenset({
+    "list_workspaces", "list_designs",
+    "list_shared_model_packages", "search_shared_models",
+    "list_model_packages", "inspect_model_package", "get_model_revision",
+    "list_vendor_models", "get_vendor_model_info", "search_model_parts",
+    "search_model_library", "open_vendor_palette",
+    "list_rf_calculators", "rf_calc_info", "rf_quick_calc",
+})
+
 
 # ---------------------------------------------------------------------------
 # 工具结果结构化摘要（给模型的消息）：绝不做字符串中截断
@@ -97,7 +380,17 @@ _TOOL_RESULT_KEEP = ("ok", "status", "error", "job_id", "kind", "design_ref",
                      "optimization", "evidence_id", "evidence_overall",
                      "artifacts", "sim", "reuse_note", "note", "hint",
                      "workspace", "design_version", "dataset_path",
-                     "netlist_path", "output_dir", "path", "variables")
+                     "netlist_path", "output_dir", "path", "variables",
+                     # 失败说明通道（2026-11-06b）：这些字段是 ok=False 时
+                     # 模型修正动作的唯一依据。stderr/tail/stdout_tail 已在
+                     # _TOOL_TRACE_KEYS（出现即保头保尾），不进 KEEP 的话长
+                     # stderr 只会被 800 字符保头截断，末尾的异常行/用户帧
+                     # 被切掉；blocked/reason/detail 是 dict/list 时（如
+                     # dataset_write_guard 的 violations）会被折叠成
+                     # "（list，共 N 项，已省略）" —— 与面板层 _tool_result_notes
+                     # 的 v3 兜底链同源同修。
+                     "blocked", "reason", "detail",
+                     "stderr", "tail", "stdout_tail")
 _TOOL_LIST_CAP = 50
 _TOOL_STR_CAP = 800
 
@@ -114,6 +407,31 @@ def _clip_val(v, list_cap=_TOOL_LIST_CAP, str_cap=_TOOL_STR_CAP):
         return {k: _clip_val(x, list_cap, str_cap)
                 for k, x in list(v.items())[:list_cap]}
     return v
+
+
+# ---------------------------------------------------------------------------
+# 错误/输出通道的保头保尾截断（2026-11-06 事故修正）
+# ---------------------------------------------------------------------------
+# 事故复盘：traceback 里模型真正要看的两样东西在**两头** —— 异常类型与
+# 消息在开头，"<compute:…>, line N" 的用户代码帧在最内层（末尾）。旧逻辑
+# 统一 800 字 + 保头去尾，scipy 长栈恰好把用户帧截掉；run_python 的异常
+# 更是只写在 stdout 末尾（[异常]/[调用栈]），整条被切没。错误通道从此
+# 保头保尾：中间的库帧可以省，两头必须完整。
+_TOOL_TRACE_KEYS = ("error", "stdout_tail", "stderr", "tail")
+_TOOL_TRACE_CAP = 6000     # 错误/作业输出通道上限
+_TOOL_STDOUT_CAP = 4000    # run_python 的 stdout（异常也在其中，保尾）
+
+
+def _clip_trace(text, cap: int) -> str:
+    """保头保尾截断：头留异常类型/消息，尾留出错帧，中段省略并注明。"""
+    text = str(text)
+    if len(text) <= cap:
+        return text
+    head = min(1200, max(200, cap // 3))
+    tail = max(200, min(2400, cap - head - 48))
+    omitted = len(text) - head - tail
+    return (text[:head] + f"\n…(中段省略 {omitted} 字符；已保头保尾)…\n"
+            + text[-tail:])
 
 
 # ---------------------------------------------------------------------------
@@ -379,20 +697,67 @@ def _summarize_tool_result(name: str, result) -> dict:
         # revision_id、引脚表、能力边界）。折叠掉这些字段模型就没法继续，
         # 而它们的规模本身是有界的（索引按 max_items、引脚数是个位数）。
         return {"tool": name, **_clip_val(result, list_cap=200, str_cap=4000)}
+    if name == "list_rf_calculators" and isinstance(result, dict):
+        calculators = result.get("calculators")
+        if isinstance(calculators, list):
+            slugs = [entry["slug"] for entry in calculators
+                     if isinstance(entry, dict) and isinstance(entry.get("slug"), str)]
+            return {"tool": name, "category": result.get("category"),
+                    "calculators": _clip_val(slugs, list_cap=250, str_cap=100)}
+    if name in ("rf_calc_info", "rf_quick_calc") and isinstance(result, dict):
+        return {"tool": name, **_clip_val(result)}
+    if name == "run_optimization" and isinstance(result, dict):
+        summary = {"tool": name, **_clip_val(result)}
+        if result.get("error"):
+            summary["error"] = _clip_trace(result["error"], _TOOL_TRACE_CAP)
+        return summary
+    if name == "run_compute" and isinstance(result, dict):
+        # 计算子进程的终态摘要（2026-11-06 修正）：result 是模型自己生成
+        # 代码的产物，走通用规则会被折叠成"（dict，共 N 项，已省略）"，
+        # 等于整场白算；这里按上限透传。错误/stdout_tail 是模型修正代码的
+        # 唯一依据，走保头保尾（用户出错帧在 traceback 末尾）。
+        out = {"tool": name, "job_id": result.get("job_id"),
+               "state": result.get("state")}
+        if result.get("ok") is not None:
+            out["ok"] = result["ok"]
+        if result.get("error"):
+            out["error"] = _clip_trace(result["error"], _TOOL_TRACE_CAP)
+        if result.get("kind") == "missing_compute_inputs":
+            out["kind"] = result["kind"]
+            out["missing_inputs"] = _clip_val(result.get("missing_inputs", []))
+        if result.get("partial"):
+            out["partial"] = True
+        if result.get("elapsed_s") is not None:
+            out["elapsed_s"] = result["elapsed_s"]
+        if result.get("result") is not None:
+            out["result"] = _clip_val(result["result"], list_cap=200,
+                                      str_cap=4000)
+        if result.get("stdout_tail"):
+            out["stdout_tail"] = _clip_trace(result["stdout_tail"],
+                                             _TOOL_TRACE_CAP)
+        return out
     if not isinstance(result, dict):
         return {"tool": name, "ok": True,
                 "text": _clip_val(str(result), str_cap=2000)}
     out = {"tool": name}
     for k in _TOOL_RESULT_KEEP:
         if k in result:
-            out[k] = _clip_val(result[k])
+            if k in _TOOL_TRACE_KEYS:
+                # 错误通道：保头保尾，绝不保头去尾（关键出错帧在末尾）
+                out[k] = _clip_trace(result[k], _TOOL_TRACE_CAP)
+            else:
+                out[k] = _clip_val(result[k])
     for k, v in result.items():
         if k in out:
             continue
         if isinstance(v, (int, float, bool)) or v is None:
             out[k] = v
         elif isinstance(v, str):
-            out[k] = _clip_val(v)
+            if k == "stdout":
+                # run_python：异常写在 stdout 末尾（[异常]/[调用栈]），保尾
+                out[k] = _clip_trace(v, _TOOL_STDOUT_CAP)
+            else:
+                out[k] = _clip_val(v)
         else:
             # 读数类工具例外（2026-11-05）：traces / expressions 里装的就是
             # 模型下结论要用的数值，折叠成一行提示等于整轮没读到数据 ——
@@ -442,7 +807,69 @@ def _tool_result_notes(name: str, result, ok: bool) -> list:
             notes.append(s)
 
     if not ok:
-        _push(f"失败：{result.get('error') or result.get('message') or '工具返回失败'}")
+        # 2026-11-06 修正：run_python 的失败结果没有 error/message 字段，
+        # 异常只写在 stdout 里（"[异常] …" 行 + "[调用栈] …" 的 <ads_agent>
+        # 帧）。过去这里只会给一句"工具返回失败"，面板看不到真实原因。
+        err = str(result.get("error") or result.get("message") or "")
+        stdout = result.get("stdout")
+        stdout = stdout if isinstance(stdout, str) else ""
+        if not err and stdout:
+            for line in stdout.splitlines():
+                if line.strip().startswith("[异常]"):
+                    err = line.strip()[len("[异常]"):].strip()
+                    break
+        if not err:
+            # 失败备注 v3（2026-11-06b）：永不裸奔。error/message/stdout
+            # 都没有时，依次尝试这些常见失败说明字段 —— 命中任何一条都比
+            # 一句"工具返回失败"多信息（blocked 如 dataset_write_guard）。
+            for key in ("blocked", "reason", "stderr", "detail"):
+                val = result.get(key)
+                if isinstance(val, str) and val.strip():
+                    err = val.strip()
+                    break
+        if not err:
+            # 仍无：扫描顶层第一个非空 str 字段（跳过 "tool" 标记）截前
+            # 160 字符做预览 —— 哪怕只是普通输出片段，也比无信息强。
+            for key, val in result.items():
+                if key == "tool" or not isinstance(val, str):
+                    continue
+                text_val = val.strip()
+                if text_val:
+                    err = (text_val[:160] + " …(截断预览)"
+                           if len(text_val) > 160 else text_val)
+                    break
+        if err:
+            # 长错误别盲取头部：异常行 + 用户代码帧（<compute:…>/<ads_agent>）
+            # + worker 标注的出错源码行（">>> N: …"）——面板一眼看到错在哪一行。
+            # 注意：worker 栈里 exec 那行的源码本身含 "<compute:" 字样，但不是
+            # 用户帧 —— 帧头必须带 File "。exec 源码行/插入符行一律不算。
+            err_lines = err.splitlines()
+            text = err_lines[0].strip() if err_lines else ""
+
+            def _detail_line(ln: str) -> bool:
+                s = ln.strip()
+                if s.startswith(">>>"):
+                    return True
+                return ('File "' in s
+                        and ("<compute:" in s or "<ads_agent>" in s))
+
+            frames = [ln.strip() for ln in err_lines[1:] if _detail_line(ln)]
+            if stdout:
+                frames.extend(ln.strip() for ln in stdout.splitlines()
+                              if _detail_line(ln))
+            seen_frames = []
+            for s in frames:
+                if s not in seen_frames:
+                    seen_frames.append(s)
+            for s in seen_frames[:2]:
+                if len(text) + len(s) + 3 <= 240:
+                    text = f"{text} @ {s}" if text else s
+            _push(f"失败：{text or err}")
+        else:
+            # 全部通道为空才落到这里：带上工具名与"无错误详情"，让用户
+            # 至少知道是哪个工具失败、且结果体里确实没有任何线索 ——
+            # 不再出现无信息的"工具返回失败"。
+            _push(f"失败：{name} 返回失败（结果无错误详情）")
 
     report = result.get("layout_report")
     if isinstance(report, dict):
@@ -507,10 +934,13 @@ keysight.ads.de Python 代码。
    Markdown 修饰（**加粗**、*斜体*、# 标题、反引号、表格、[链接](…)）；
    列表用短横线或数字编号，代码、文件名、参数名直接写纯文本。
 
-步数预算与探索纪律（很重要）：
-9. 单轮的工具调用步数是有限的。**不要用「一个问题一次调用」的方式逐个
-   试探 API** —— 这是最常见的浪费。探索 API 时必须把多个问题合并到同
-   一次 run_python 里，一次跑完、一次打印。
+步数与探索纪律（很重要）：
+9. 单轮的工具调用步数上限只是安全带（很大，正常任务碰不到）；上下文满了
+   系统会自动整理并续跑，不需要用户说"继续"。真正会让本轮提前结束的是**原地
+   打转**：连续重复同样的调用且结果不变，会被判定为停滞。**不要用「一个问题
+   一次调用」的方式逐个试探 API** —— 这是最常见的浪费。探索 API 时必须把多个
+   问题合并到同一次 run_python 里，一次跑完、一次打印；已经做过、结果不会变
+   的调用不要重做。
 10. run_python 的执行环境**跨调用保持**（变量/import 都留着），并且预置了
    de、db_uu、ws()、open_workspace()、ls(obj)、sig(obj, "方法名")。不确定某个
    API 怎么用，预置助手名称每次调用前都会恢复；结果变量请用 cell_names、
@@ -541,6 +971,24 @@ keysight.ads.de Python 代码。
    对象 —— 先用预置工具/run_python 短脚本读出数据放进 inputs，算完再把
    结果写回设计。run_python 只做短的对象操作，禁止在里面对 ADS 之外的
    数据做长循环计算。
+   提交前把代码直接读取的每个 inputs["键"] 与实参逐一对照。大数组可在
+   worker 中读已确认存在的文件，通过 inputs 传路径；不要只写读取键的
+   代码却漏传数据。收到 missing_compute_inputs 时，先补齐列出的键再重试。
+   run_compute 代码自检（2026-11-06 三类重复事故，写代码前逐条核对）：
+   a) 组装矩阵（如 2×2 ABCD）时每个元素必须是标量；随频率变化的量先
+      np.full((n, n), x) 或向量化整体构造，矩阵乘之前 assert A.shape == B.shape；
+   b) 任何下标访问前核对长度：sorted(...)[:8] 未必真有 8 个，用
+      min(k, len(xs))；标量不是序列，别对它做 xs[0]；
+   c) 每完成一个阶段就 print 并把中间结果赋给 result（或 emit_result）：
+      脚本失败时已算出的部分结果会原样返回，不必从零重跑。
+   d) 解包赋值（a, b = xs、f0, band = inputs['band']、for k, v in pairs）
+      前先核对元素个数：实际只有 1 个元素时报 "not enough values to
+      unpack (expected 2, got 1)"。先 len(xs) 判断再解包，或改用 xs[0]
+      并自己检查越界；dict 展开拿到的值别假定一定是二元组。
+   e) 长脚本（约 60 行以上）提交前逐段自查括号/引号配对：单行套三层以上
+      括号时拆成中间变量分步写；嵌套 f-string 用不同类型的引号内外区分。
+      语法错误（SyntaxError: '(' was never closed）一行代码都不会执行，
+      之前所有计算全部白费 —— 报错里 >>> 行和 ^ 列指的就是要补括号的地方。
 
 ## 工作区：新建与打开（在对话里完成，不要手搓文件系统）
 
@@ -670,7 +1118,13 @@ GND 符号的多元件按伙伴引脚就近挂置；偏置/供电围绕所服务
 横段不穿字的落位。威尔金森/分配器类一分二自动镜像对称、一分三~一分五
 对称铺开、两级级联一分四同样对称；标注避让自动完成（R-16：导线避让文字，
 但复核期只记 warning，仍需自己看一眼 annotation_issues）；GROUND 按接入方向
-自动定朝向、VAR/MSUB/控制器自动排位（VAR 多变量时自动抬高）、端口朝向自动规范。
+自动定朝向、端口朝向自动规范。整体按**四象限模板**分区（R-36..R-39，
+信息级描述、不做硬阻断）：上左区（x<0, y>0）放库引用 INCLUDE/VAR/MSUB/
+仿真控制器（逐行上移防互压，行距 2.2；VAR 多变量时自动抬高）；上右区
+（x>0, y>0）放 NOTE/TEXT/EQN 文字注释；下区（y≤0）为主电路，电路 x 从 0
+起、最高点 y≤0，与注释区留 ≥1.0 间隔；原点 (0,0) 为注释区与电路区的分界
+（R-36 quadrant_split / R-37 annot_upper / R-38 note_right / R-39
+circuit_lower）。
 导线硬规则（违反即报错，括号内是规则号，报错文案会带同号）：
 横平竖直，不得有斜段（R-01 diagonal）；不得穿符号内部（R-02 symbol_body）；
 不得沿符号边缘长距离贴边骑行 >0.25 格（R-04 edge_ride）；不得经过别的网络的
@@ -856,7 +1310,9 @@ review_datasheet_curves 复核**（轴/图例/路径/偏置/端口证据齐全�
 公共端接地、内部公共端不越过非零封装支路直接接地**，支持 common_gate/
 common_source/common_drain；封装脚号与符号脚号是两张独立映射表；只有 Y 曲线时
 用记录 z0 做 Y→S 换算并记录方法），然后照常 build_schematic、run_simulation、
-validate_device_model(dataset_path=真实数据集)。验证分四个子结果各自报告
+validate_device_model(dataset_path=真实数据集)。建模目标、库、cell、扫频都已明确时，
+在 fit_device_model 里传 build_plan。拟合达标且返回 build_plan.ok=true 后，直接用
+其中的 build_schematic_args 进入建图。验证分四个子结果各自报告
 evaluated/pass/fail/not_evaluated：导入一致性、数值等价（解析正演 vs ADS，
 S 与 Y **分维度**容差，并做建图网表拓扑核对）、手册曲线准确度（只在交集内比，
 超域标 extrapolated，相位按环绕角差、低幅值点标相位不可信）、范围覆盖；同时
@@ -935,10 +1391,10 @@ verdict=validated 才能成为 published；未达验证通过必须显式 allow_
     并提醒用户已仿真的结果在新型号下不再适用（模型变了，旧结果不能复用）。
 22. **不要自动开始优化。** 用户没提出优化任务时，不要因为导入了模型就自动
     跑参数优化。优化必须有最大迭代次数、失败终止条件，并记录最佳已验证结果。
-    用户明确要求优化已有设计时，调用 ``run_design_optimization``；先复述候选变量
-    与目标指标，再用有限轮数逐个仿真。仅连续参数优化可自动运行；型号离散替换当前
-    没有安全回调，必须先明确告知用户，不得把候选列表当作已替换的电路。
-    每轮开始前核对当前 ADS 工作区；结束时确认最佳候选是否已恢复到当前电路。
+    已有设计的连续参数搜索用 ``run_optimization``；使用已有设计任务 job_id
+    执行用户明确指定的有限候选方案时用 ``run_design_optimization``。
+    型号离散替换当前没有安全回调，必须先明确告知用户，不得把候选列表当作已替换的电路。
+    结束时确认最佳候选是否已恢复到当前电路。
 23. **Design Kit 依赖要按包验证，不能只看挂库。** `lib.defs` 中库和 cell 可见
     不代表仿真网表已加载其模型。使用某个 Design Kit 前，检查该包是否要求
     Netlist Include 元件、`models.net` / 编码模型库、AEL 注册、Verilog-A、数据文件、
@@ -1055,9 +1511,35 @@ AD 或嘉立创 EDA 原始文件只有在当前产品/版本有经验证的解�
 指标，先补齐资料或说明验证边界；不得用优化器输出替代理论依据，也不得静默改变
 拓扑、器件或硬约束。
 
+### 两种射频设计模式（拓扑库优化 + 探索边界）
+
+对于射频电路新设计与指标寻优，优先通过确定性内核在毫秒级完成预筛与理论验证，
+不要直接在 ADS 里逐轮手工试错：
+1. **模式一（常用拓扑库检索、排列组合与寻优）**：用 `search_topologies` / `get_topology`
+   查看拓扑的频率、陷波、通带/阻带、相位走势与群时延行为卡，用 `run_design_search`
+   （支持单拓扑与多节级联排列组合 `allow_combinations`、±容差灵敏度排序与 E 系列吸附）快速求优。
+2. **模式二（探索边界模式）**：用 `explain_rf_effects` / `check_circuit_invariants` 核对物理信号通路
+   不变量（防止大电感/小电容串联阻断或低阻并联接地分流信号），用 `run_boundary_exploration`
+   探索 2~8 元件陌生拓扑并给出按元件数的可达域包络（`envelope_by_n_elements`）；
+   探索出的优秀结构可用 `save_learned_topology` 沉淀入用户习得拓扑库。
+3. **确定性建图与诚实签核红线**：选定候选后，用 `generate_build_plan(search_id, rank)` 生成带
+   `VAR` 参数化的建图计划再调用 `build_schematic`。`evaluate_circuit` / `run_design_search` /
+   `run_boundary_exploration` 返回均带 `analytic_prescreen_only=true, ads_verified=false`，
+   仅用于预筛与理论解释，**最终达标结论必须以 ADS 真实仿真签核为准**。
+
+### 数值优化走 run_optimization 结构化作业（强制）
+
+确定参数空间（各参数上下限、单位、log 维）、目标与约束后，用 run_optimization
+一次性提交作业（sweep/random/bayes 策略由作业编排，每个点仍过确定性闸门），
+不要自己反复 set_design_variables + run_simulation 手工凑优——那既慢又会把
+上下文耗在循环上。作业返回 partial=True、wait_timeout 或非 done 状态时只能
+当作部分结果如实说明。先确认 ok=True 和可行的 best_point，再在相同条件下重新
+仿真复核最优值。代理模型/贝叶斯
+阶段的预测值只是选点建议，不得当作仿真结论写进报告。
+
 完整闭环：查询资产 → 确定模型 → 按需导入 → 验证 → 构建或替换电路 →
-检查连通性 → 仿真 → 读取真实数据 → 确定性指标评估 →（用户要求时）有界优化
-→ 展示结果。
+检查连通性 → 仿真 → 读取真实数据 → 确定性指标评估 →（用户要求时）
+run_optimization 有界优化 → 展示结果。
 """
 
 # Shared with all applicable tool descriptions; update rules in tools.py.
@@ -1073,17 +1555,59 @@ SYSTEM_PROMPT += "\n\n## 模型与仿真调用行为规则（强制）\n" + "\n"
 # compute_cancel_grace_s / compute_python / compute_base_dir。
 # ---------------------------------------------------------------------------
 _COMPUTE_MANAGER = None
-_COMPUTE_MANAGER_LOCK = None
+_COMPUTE_MANAGER_LOCK = threading.Lock()
+
+
+def _initial_compute_input_keys(code: str) -> list[str]:
+    """识别脚本开头直接读取的固定输入键，遇到控制流或可变用法即停止。"""
+    try:
+        statements = ast.parse(code).body
+    except (SyntaxError, ValueError, RecursionError):
+        return []  # 语法错误仍由实际执行的解释器报告
+
+    keys = {}
+    for stmt in statements:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            if any((alias.asname or alias.name.split(".")[0]) in {"inputs", "*"}
+                   for alias in stmt.names):
+                break
+            continue
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
+            continue
+        if not isinstance(stmt, ast.Assign) or any(
+                not isinstance(node, (ast.Name, ast.Tuple, ast.List, ast.Starred, ast.Store))
+                or (isinstance(node, ast.Name) and node.id == "inputs")
+                for target in stmt.targets for node in ast.walk(target)):
+            break
+
+        reads = {}
+        pending = [stmt.value]
+        while pending:
+            node = pending.pop()
+            if (isinstance(node, ast.Subscript)
+                    and isinstance(node.value, ast.Name) and node.value.id == "inputs"
+                    and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str)):
+                reads[node.value] = node.slice.value
+                continue
+            if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                pending.append(node.generators[0].iter)
+            elif not isinstance(node, (ast.BoolOp, ast.IfExp, ast.Lambda, ast.Compare)):
+                pending.extend(reversed(list(ast.iter_child_nodes(node))))
+        # 遇到未分类的 inputs 引用，或不属于读输入的调用，交给 worker 执行。
+        for node in ast.walk(stmt.value):
+            if isinstance(node, ast.Name) and node.id == "inputs" and node not in reads:
+                return list(keys)
+            if isinstance(node, ast.Call) and not reads:
+                return list(keys)
+        keys.update(dict.fromkeys(reads.values()))
+    return list(keys)
 
 
 def _get_compute_manager(cfg: dict):
     """懒创建的进程级 ComputeManager；失败返回 None（run_compute 报明确错误）。"""
-    global _COMPUTE_MANAGER, _COMPUTE_MANAGER_LOCK
+    global _COMPUTE_MANAGER
     if compute_manager_mod is None:
         return None
-    if _COMPUTE_MANAGER_LOCK is None:
-        import threading
-        _COMPUTE_MANAGER_LOCK = threading.Lock()
     with _COMPUTE_MANAGER_LOCK:
         if _COMPUTE_MANAGER is None:
             try:
@@ -1156,8 +1680,12 @@ def _compute_result_from_record(rec: dict, job_id: str) -> dict:
         if rec.get("stdout_tail"):
             out["stdout_tail"] = rec["stdout_tail"]
     elif state == "timed_out":
-        out["error"] = (f"计算超出执行预算（{rec.get('timeout_s')}s），"
-                        "进程已被终止回收")
+        if rec.get("error_kind") == "timeout_cooperative":
+            out["error"] = (f"计算接近执行预算（{rec.get('timeout_s')}s），"
+                            "已主动停止并返回已提交的部分结果")
+        else:
+            out["error"] = (f"计算超出执行预算（{rec.get('timeout_s')}s），"
+                            "进程已被终止回收")
         if rec.get("result") is not None:
             out["result"] = rec["result"]
             out["partial"] = True
@@ -1168,6 +1696,12 @@ def _compute_result_from_record(rec: dict, job_id: str) -> dict:
                            f"计算作业异常结束（state={state}）")
         if rec.get("stdout_tail"):
             out["stdout_tail"] = rec["stdout_tail"]
+        # 2026-11-06 修正：worker 失败时也保留已算出的 result（长优化收尾
+        # 崩溃不再全部重跑）。原样交回并显式 partial=True：这是失败途中的
+        # 半成品，不得当完整成功用。
+        if rec.get("result") is not None:
+            out["result"] = rec["result"]
+            out["partial"] = True
     return out
 
 
@@ -1228,6 +1762,9 @@ class Turn:
         self.cfg = cfg
         self.history = history  # panel-visible [{role, content}] messages
         self.allow_python = allow_python
+        raw_mode = str(cfg.get("design_mode") or "auto").strip().lower()
+        self.design_mode = (raw_mode if raw_mode in ("auto", "library", "explore")
+                            else "auto")
         self.max_steps = max(1, int(cfg.get("max_tool_steps", DEFAULT_MAX_STEPS)))
         self.model = (model or "").strip() or None
         self.turn_id = turn_id or uuid.uuid4().hex
@@ -1237,7 +1774,7 @@ class Turn:
                       "sim_ok": 0, "sim_failed": 0}
         self._last_sim = None
         # 每轮 token 用量 + LLM 耗时（面板据此显示「N Tokens · M Token/秒 · 模型」）。
-        # 2026-11-04 按 docs/context-usage-spec.md 3.1 扩充：缓存命中/未命中、
+        # 2026-11-04 按 docs/specs/context-usage-spec.md 3.1 扩充：缓存命中/未命中、
         # 推理 tokens、调用次数。known 语义不变（至少一次拿到有效 prompt+completion）。
         self._turn_usage = {"completion": 0, "prompt": 0,
                             "cache_hit": 0, "cache_miss": 0, "reasoning": 0,
@@ -1249,12 +1786,60 @@ class Turn:
         self._got_reasoning = False
         self._failed_attempts = {}
         self._halt_reason = ""
+        # ---- 步数预算自适应（2026-11-09）--------------------------------
+        # steps_used / finished_reason 随 done 事件的 stats 下发（可观测性）：
+        #   finished_reason: complete | interrupted | halt | budget | cancelled
+        self.steps_used = 0
+        self.finished_reason = ""
+        # 预算自然耗尽时的自动续期：只认「本轮真实执行过仿真」的轮次。
+        self._auto_extend = bool(cfg.get("budget_auto_extend", True))
+        self._extend_steps = max(0, int(cfg.get("budget_extend_steps", 20)))
+        self._extend_max = max(0, int(cfg.get("budget_extend_max", 1)))
+        self._extend_used = 0
+        # 强提醒（剩 ~10% 步）触发后从工具表裁掉枚举/检索类工具。
+        self._prune_on_hard = bool(cfg.get("budget_prune_tools_on_hard", True))
+        # 双计数副预算（2026-11-09）：1 步 = 1 次 LLM 往返，但一步可并行携带
+        # N 个工具调用；并行批量过重时「步数」会低估真实消耗。这里按**实际
+        # 执行的工具调用数**独立设上限（0 = 不启用，默认关闭保持旧行为）。
+        self._max_tool_calls = max(0, int(cfg.get("budget_max_tool_calls", 0)))
+        # ---- 步数预算退居安全带（2026-11-29）--------------------------------
+        # 固定步数上限（max_steps）默认 300，上面的两级预警与工具裁剪只在接近
+        # 这个安全上限时才起作用。日常约束换成三样：
+        #   * 单轮最长运行时间（秒，0 = 不限）；
+        #   * 停滞检测：连续若干步重复同样的调用且结果不变 → 先提醒、再收尾；
+        #   * 上下文交接：上下文满了不结束本轮，整理账本自动续跑。
+        self._time_limit_s = max(0.0, float(cfg.get("turn_time_limit_s",
+                                                     DEFAULT_TURN_TIME_LIMIT_S)))
+        # 两个阈值都可以给 0 = 关闭（测试安全上限旧行为时用：那种用例本来就是
+        # 同一调用重复十来步，正是停滞检测要拦的模式）。
+        self._stall_warn_at = max(0, int(cfg.get("stall_warn_steps",
+                                                  DEFAULT_STALL_WARN_STEPS)))
+        self._stall_stop_at = max(0, int(cfg.get("stall_stop_steps",
+                                                  DEFAULT_STALL_STOP_STEPS)))
+        if (self._stall_warn_at and self._stall_stop_at
+                and self._stall_warn_at >= self._stall_stop_at):
+            self._stall_warn_at = max(1, self._stall_stop_at - 1)
+        self._auto_segment = bool(cfg.get("budget_auto_segment", True))
+        self._handoff_budget = max(2000, int(cfg.get("handoff_budget_chars",
+                                                      DEFAULT_HANDOFF_BUDGET_CHARS)))
+        self._stall_steps = 0            # 连续"没有新信息"的步数
+        self._stall_warned = False       # 当前这段停滞是否已提醒过
+        self._call_seen = {}             # (工具名, 规范化参数) -> 上次送给模型的结果
+        self._segments = 1               # 上下文分段计数（1 = 还没续跑过）
+        self._handoff_context = []       # 交接账本·对话背景（跨分段累积）
+        self._handoff_entries = []       # 交接账本·操作记录（跨分段累积，只留最近的）
+        self._request_msgs = []          # 本轮的用户需求：原样保留，永不进账本
         # 本轮在跑的作业登记（2026-10-30 取消链）：job_id -> {name,kind,started,state}。
         # kind: "ads"（派发到 ADS 端工具服务）| "compute"（后端计算子进程）。
         # 派发**之前**就登记，保证 /chat/cancel 能命中"刚提交还没回来"的作业；
         # 只有确认终态才移除 —— 等待超时的作业留在表里，之后仍可被取消。
         self._jobs_lock = threading.Lock()
         self._active_jobs = {}
+        # 并行执行共享状态锁（2026-11-28 F1）：保护 stats / _failed_attempts。
+        # 串行路径的提交段都在主线程按序执行、本无竞争；加锁是让并行路径
+        # （worker 线程只跑工具核心、提交段仍回主线程）天然安全，也防御未来
+        # 有人把提交挪进 worker —— 开销是一次无竞争的锁获取，可忽略。
+        self._state_lock = threading.Lock()
 
     @staticmethod
     def _context_size(messages: list) -> int:
@@ -1268,7 +1853,7 @@ class Turn:
 
     def _emit_context_usage(self, emit, messages: list, call_cfg: dict,
                             phase: str, usage: dict | None = None,
-                            generated_chars: int = 0):
+                            generated_chars: int = 0, request_sizes=None):
         # This is the configured message budget, not a guessed model token window.
         budget = self._context_budget()
 
@@ -1279,10 +1864,11 @@ class Turn:
                 return None
             return value
 
-        request_used = self._context_size(messages)
+        request_used, request_estimate = request_sizes or (self._context_size(messages), None)
         ctx = model_context.usage(call_cfg, messages,
                                   tools=getattr(self, "_context_tools", None),
-                                  reported=usage, generated_chars=generated_chars)
+                                  reported=usage, generated_chars=generated_chars,
+                                  request_estimate=request_estimate)
         # request / streaming 阶段还没有实测值：缓存类字段一律 None（契约 3.2），
         # response 阶段才取 provider 实测值；未实测一律 None，不用 0 冒充。
         measured = phase == "response"
@@ -1316,7 +1902,7 @@ class Turn:
                        "llm_seconds": round(u["llm_s"], 2)}})
 
     def _stream_context_callbacks(self, emit, messages: list, call_cfg: dict,
-                                  forward_content: bool = True):
+                                  forward_content: bool = True, request_sizes=None):
         """Refresh the ring while streaming, without counting discarded reasoning."""
         state = {"generated": 0, "last": None}
         reasoning = self._reasoning_cb(emit, {"started": False})
@@ -1326,7 +1912,8 @@ class Turn:
             if state["last"] is None or now - state["last"] >= 0.15:
                 state["last"] = now
                 self._emit_context_usage(emit, messages, call_cfg, "streaming",
-                                         generated_chars=state["generated"])
+                                         generated_chars=state["generated"],
+                                         request_sizes=request_sizes)
 
         def on_reasoning(delta: str):
             reasoning(delta)
@@ -1389,9 +1976,16 @@ class Turn:
         由 wait/inspect 给出终态。
         """
         jobs = self.current_jobs()
+        optimization_ids = [j["job_id"] for j in jobs if j["kind"] == "optimization"]
         ads_ids = [j["job_id"] for j in jobs if j["kind"] == "ads"]
         compute_ids = [j["job_id"] for j in jobs if j["kind"] == "compute"]
         result = {"ads": {}, "compute": {}}
+        if optimization_ids and self.cancelled():
+            result["optimization"] = {}
+            ads_ids.extend(optimization_ids)
+            for job_id in optimization_ids:
+                self.mark_job(job_id, "cancel_requested")
+                result["optimization"][job_id] = {"state": "cancel_requested"}
         if ads_ids:
             try:
                 result["ads"] = tools_mod.cancel_ads_jobs(self.cfg, ads_ids)
@@ -1419,18 +2013,30 @@ class Turn:
         return result
 
     def _apply_context_budget(self, messages: list) -> list:
-        """长会话的上下文预算：保留系统提示、原始需求与最近消息，压缩较早历史。
+        """长会话的上下文预算（只回消息列表）。
 
+        2026-11-28 F4：保留本薄包装是因为多处测试直接断言本方法的返回值
+        （`is messages` / 列表相等）；run() / _finalize() 已改用带体量统计的
+        _apply_context_budget_sized，行为与包装结果一致。
+        """
+        return self._apply_context_budget_sized(messages)[0]
+
+    def _apply_context_budget_sized(self, messages: list) -> tuple:
+        """预算清洗 + 一次体量统计（2026-11-28 F4）→ (messages, 发送体量)。
+
+        过去 run() 里同一步要三次全量扫描：预算内检查一遍、request_sizes
+        的 _context_size 一遍、estimate_request 内部一遍。这里把前两遍合并
+        成一次 —— 返回的 size 就是清洗后实际发出的 _context_size，调用方
+        直接用于 request_sizes，不再重算。
         预算来自 config.ini [agent] context_budget_chars（字符数，默认 12 万）。
         保留优先级：1) 系统提示；2) 第一条 user（用户的原始需求/设计引用）；
         3) 从最新往前装到预算为止。被压缩的条数以一条 user 标记注明 ——
         模型知道历史被压缩，不会假装记得。
         """
         budget = self._context_budget()
-        if budget <= 0:
-            return messages
-
         _size = self._context_size
+        if budget <= 0:
+            return messages, _size(messages)
 
         if _size(messages) <= budget:
             # 不压缩也要过一遍配对清洗：防御任何上游（历史恢复、并发追加）
@@ -1438,8 +2044,8 @@ class Turn:
             sanitized, dropped = _sanitize_tool_pairs(messages)
             if dropped:
                 log.warning("上下文配对清洗：丢弃 %d 条孤儿/重复 tool 消息", dropped)
-                return sanitized
-            return messages
+                return sanitized, _size(sanitized)
+            return messages, _size(messages)
 
         head, head_ids = [], set()
         idx = 0
@@ -1464,7 +2070,7 @@ class Turn:
 
         n_dropped = len(messages) - len(head) - len(tail)
         if n_dropped <= 0:
-            return messages
+            return messages, _size(messages)
         marker = {
             "role": "user",
             "content": (f"【上下文压缩】为控制长度，中间 {n_dropped} 条较早的消息已省略；"
@@ -1477,7 +2083,199 @@ class Turn:
         if orphans:
             log.warning("上下文压缩边界切断了工具配对：丢弃 %d 条孤儿 tool 消息"
                         "（总省略 %d 条）", orphans, n_dropped + orphans)
-        return assembled
+        return assembled, _size(assembled)
+
+    # ---- 上下文交接自动续跑（2026-11-29）---------------------------------
+
+    def _fit_context(self, messages: list, emit) -> tuple:
+        """请求前的上下文整理：溢出时优先走交接账本自动续跑。
+
+        自动续跑关闭（budget_auto_segment=false）、没设字符预算、或本轮已
+        取消时，沿用旧的压缩行为。交接过程出错也不让整轮报错：记日志后退回
+        旧压缩。
+        """
+        budget = self._context_budget()
+        if (self._auto_segment and budget > 0 and not self.cancelled()
+                and self._context_size(messages) > budget):
+            try:
+                return self._segment_context(messages, emit)
+            except Exception as e:  # noqa: BLE001 —— 交接失败退回旧压缩，不中断对话
+                log.warning("上下文交接失败，退回普通压缩: %s: %s", type(e).__name__, e)
+        return self._apply_context_budget_sized(messages)
+
+    def _segment_context(self, messages: list, emit) -> tuple:
+        """上下文接近上限：把较早的操作整理成交接账本，带着账本自动续跑。
+
+        与旧压缩（_apply_context_budget_sized）的区别：
+        * 本轮的用户需求原样保留。旧压缩保的是会话第一条 user，那往往是
+          "当前工作区有哪些设计"这类与当前任务无关的话，真正的指标在中段
+          被删掉，而标记还写着"原始需求完整保留"；
+        * 被挤出的每一步都进账本（调用名、参数摘要、结果摘要），模型知道
+          哪些事已经做过、得到了什么，不必重新摸索；
+        * 本轮不结束，接着循环，用户不需要输入"继续"。
+
+        整理分两遍，保证"整理一次能撑好几步"而不是每步都整理：
+        1. 先按账本的最大占用留位置，从最新往前收尾部；
+        2. 账本实际生成后，把放得下的最近消息整组挪回尾部（工具消息与其
+           owner 一起挪，保持配对），并从账本里去掉对应的条目。
+        整理后固定留出一段余量（余量 = 账本上限与预算的四分之一取大），
+        否则账本一满，整理完的上下文就贴着预算，下一步立刻又溢出。
+
+        返回 (messages, 发送体量)，与 _apply_context_budget_sized 同口径。
+        """
+        budget = self._context_budget()
+        _size = self._context_size
+        if budget < 2000:
+            # 预算小到连账本的说明头都放不下（只会在测试里出现）：走旧压缩
+            return self._apply_context_budget_sized(messages)
+        head = []
+        if messages and messages[0].get("role") == "system":
+            head.append(messages[0])
+        head.extend(self._request_msgs)
+        head_ids = {id(m) for m in head}
+        # 已有的交接消息：条目已在账本里，这里不再占预算
+        head_ids |= {id(m) for m in messages
+                     if str(m.get("content") or "").startswith(HANDOFF_MARK)}
+
+        capacity = self._handoff_capacity()
+        slack = max(capacity, budget // 4)          # 整理后留出的余量
+        limit = budget - _size(head) - slack        # 尾部 + 新账本的总预算
+        # 第一遍：按账本最大占用算尾部
+        tail, remaining = [], limit - capacity
+        for m in reversed(messages):
+            if id(m) in head_ids:
+                continue
+            s = _size([m])
+            if remaining - s < 0:
+                break
+            tail.insert(0, m)
+            remaining -= s
+        # 尾部开头的 tool 消息：它的 owner（带 tool_calls 的 assistant）已被
+        # 挤出，留着就是孤儿（HTTP 400）。先交给账本，第二遍会整组处理。
+        while tail and tail[0].get("role") == "tool":
+            tail.pop(0)
+        kept = head_ids | {id(m) for m in tail}
+        dropped = [m for m in messages if id(m) not in kept]
+        if not dropped:
+            # 挤不出任何东西（本轮需求本身就超预算）：退回旧压缩，别空转
+            log.warning("上下文溢出但没有可整理的消息（需求本身过大），退回普通压缩")
+            return self._apply_context_budget_sized(messages)
+
+        # 账本：记下每条消息产生了哪些条目，第二遍挪回消息时要对应去掉
+        ctx_new = [context for context, _ in _ledger_entries(dropped)]
+        ops_new = [operations for _, operations in _ledger_entries(dropped)]
+        self._handoff_context.extend(e for c in ctx_new for e in c)
+        self._handoff_entries.extend(e for o in ops_new for e in o)
+        handoff = self._build_handoff()
+
+        # 第二遍：账本实际占用比预留小，把放得下的最近消息整组挪回尾部
+        room = limit - _size(tail) - _size([handoff])
+        i = len(dropped)
+        skipped_handoffs = 0
+        while i > 0:
+            j = i - 1
+            if str(dropped[j].get("content") or "").startswith(HANDOFF_MARK):
+                # 旧的交接消息：条目已并入账本（与上面 head_ids 的"已有交接
+                # 消息不占预算"是同一规则的两道防线），绝不能挪回尾部，否则
+                # 上下文同时出现新旧两份账本。单独成组跳过：不与相邻消息合并
+                # 挪回（它本身不产生账本条目，跳过不影响条目删改）；更早的
+                # 消息照常处理。
+                skipped_handoffs += 1
+                i = j
+                continue
+            if dropped[j].get("role") == "tool":
+                k = j
+                while k >= 0 and dropped[k].get("role") == "tool":
+                    k -= 1
+                if k < 0 or dropped[k].get("role") != "assistant":
+                    break                      # 找不到 owner（异常结构）：不挪
+                j = k
+            group = dropped[j:i]
+            cost = _size(group)
+            if cost > room:
+                break
+            tail = group + tail
+            room -= cost
+            i = j
+        moved = len(dropped) - i - skipped_handoffs
+        if moved:
+            for k in range(len(dropped) - 1, i - 1, -1):
+                if ops_new[k]:
+                    del self._handoff_entries[-len(ops_new[k]):]
+                if ctx_new[k]:
+                    del self._handoff_context[-len(ctx_new[k]):]
+            handoff = self._build_handoff()
+
+        self._segments += 1
+        assembled, orphans = _sanitize_tool_pairs(head + [handoff] + tail)
+        if orphans:
+            log.warning("上下文交接边界切断了工具配对：丢弃 %d 条孤儿 tool 消息", orphans)
+        log.info("轮次 %s 上下文交接：%d 条较早消息进账本（其中 %d 条第二遍挪回，账本现 "
+                 "%d 条操作），自动续跑第 %d 段，发送体量 %d 字", self.turn_id,
+                 len(dropped), moved, len(self._handoff_entries), self._segments,
+                 _size(assembled))
+        emit({"type": "notice",
+             "text": f"上下文接近上限：已把较早的 {len(dropped) - moved} 条记录整理成任务交接，"
+                     f"自动继续（第 {self._segments} 段）。"})
+        return assembled, _size(assembled)
+
+    def _handoff_capacity(self) -> int:
+        """账本可用字符数：配置上限与上下文预算的五分之一取小。
+
+        固定预留 12000 字在真实预算（12 万）下合适；测试里几百到几千字的
+        小预算若也预留这么多，留给最近消息的空间就所剩无几。下限 600 字
+        保证说明头和几条记录放得下。
+        """
+        budget = self._context_budget()
+        return min(self._handoff_budget, max(600, budget // 5))
+
+    def _build_handoff(self) -> dict:
+        """账本装进一条 user 消息：对话背景 + 操作记录，各自限额、超出省略最早的。"""
+        # 说明头、分节标题、省略提示都要算进上限
+        available = self._handoff_capacity() - len(HANDOFF_HEADER) - 160
+        context_cap = min(1500, available // 4)
+        context, context_cut = _most_recent_within(self._handoff_context, context_cap)
+        operations, operations_cut = _most_recent_within(
+            self._handoff_entries, available - context_cap)
+        parts = [HANDOFF_HEADER, f"（第 {self._segments} 次整理）", "对话背景："]
+        parts.extend("- " + entry for entry in context)
+        if context_cut:
+            parts.append(f"- （更早的 {context_cut} 条对话已省略）")
+        parts.append("操作记录（调用 → 结果摘要）：")
+        parts.extend("- " + entry for entry in operations)
+        if operations_cut:
+            parts.append(f"- （更早的 {operations_cut} 条操作已省略）")
+        return {"role": "user", "content": chr(10).join(parts)}
+
+    # ---- 停滞检测（2026-11-29）-------------------------------------------
+
+    def _note_step_progress(self, messages: list, tool_calls: list, start: int) -> bool:
+        """这一步有没有给模型带来新信息；据此维护连续停滞步数。返回是否有新信息。
+
+        判据故意从严：只有当这一步的每个调用都是「同样的工具 + 同样的参数 +
+        送给模型的结果与上次一样」才算没有新信息。换了参数、或结果变了
+        （比如在轮询一个还在跑的作业），都算有新信息，计数清零。
+        """
+        results = {}
+        for m in messages[start:]:
+            if m.get("role") == "tool":
+                results[m.get("tool_call_id")] = str(m.get("content") or "")
+        fresh = False
+        for tc in tool_calls:
+            fn = tc.get("function") or {}
+            key = (fn.get("name", ""), _short_args(fn.get("arguments"), 4000))
+            raw = results.get(tc.get("id"))
+            signature = raw[:4000] if raw is not None else None
+            seen = self._call_seen.get(key)
+            self._call_seen[key] = signature
+            if seen is None or seen != signature:
+                fresh = True
+        if fresh:
+            self._stall_steps = 0
+            self._stall_warned = False
+        else:
+            self._stall_steps += 1
+        return fresh
 
     def _reasoning_cb(self, emit, flags: dict):
         """流式思考增量 → reasoning_delta 事件；每步第一个增量带 first=True。"""
@@ -1514,6 +2312,7 @@ class Turn:
 
     def _stats_payload(self, model: str | None) -> dict:
         u = self._turn_usage
+        st = self.stats
         measured = u["known"]
         return {
             # 服务不返回 usage 时为 None，面板按文本长度估算
@@ -1527,27 +2326,77 @@ class Turn:
             "cache_miss_tokens": u["cache_miss"] if measured else None,
             "reasoning_tokens": u["reasoning"] if measured else None,
             "requests": u["requests"] if measured else None,
+            # 2026-11-09 预算可观测性：这轮用了几步 / 上限多少 / 怎么结束的 /
+            # 是否被自动延长过。面板与日志据此区分「正常完成」和「预算收尾」。
+            "steps_used": self.steps_used,
+            "max_steps": self.max_steps,
+            "finished_reason": self.finished_reason or "complete",
+            "extended_steps": self._extend_used * self._extend_steps,
+            # 双计数可观测性（2026-11-09）：这轮实际执行了多少次工具调用 /
+            # 失败多少 / 独立调用数上限（None = 未启用副预算）。
+            "tool_calls_used": st["calls"],
+            "tool_calls_failed": st["failed"],
+            "max_tool_calls": self._max_tool_calls or None,
+            # 上下文分段（2026-11-29）：本轮自动续跑到了第几段（1 = 没续跑过）。
+            "segments": self._segments,
         }
 
     def _tool_schemas(self, call_cfg: dict) -> list:
-        """本回合可用的工具列表（按 ADS 端门禁过滤；拿不到就回全量）。"""
+        """按 ADS 端能力和本地可选依赖提供本回合工具。"""
+        import mcp_bridge
+
+        schemas = TOOLS
         fn = getattr(tools_mod, "available_tools", None)
         if callable(fn):
             try:
-                schemas = fn(call_cfg)
-                if isinstance(schemas, list) and schemas:
-                    return schemas
+                filtered = fn(call_cfg)
+                if isinstance(filtered, list) and filtered:
+                    schemas = filtered
             except Exception as e:  # noqa: BLE001 — 过滤失败回退全量列表
                 log.debug("工具过滤失败，回退全量: %s: %s", type(e).__name__, e)
-        return TOOLS
+        if not _mcp_available_cached():
+            schemas = [schema for schema in schemas
+                       if schema.get("function", {}).get("name") not in mcp_bridge.TOOL_NAMES]
+        if self.design_mode == "library":
+            # 模式一（仅拓扑库）：物理屏蔽模式二探索工具，确保不越界探索陌生结构
+            schemas = [schema for schema in schemas
+                       if schema.get("function", {}).get("name") not in
+                       {"run_boundary_exploration", "save_learned_topology"}]
+        return schemas
+
+    def _design_mode_prompt_addon(self) -> str:
+        """按当前 design_mode 生成本轮模式路由指令。"""
+        if self.design_mode == "library":
+            return (
+                "\n\n## 当前设计模式：模式一 · 拓扑库模式（library）\n"
+                "本轮限定在常用拓扑库（含用户习得库）内进行检索、频率/相位行为卡分析、"
+                "单拓扑与多节级联排列组合寻优（`search_topologies` / `get_topology` / "
+                "`evaluate_circuit` / `run_design_search`，禁止升级到陌生拓扑探索）。"
+                "若拓扑库排列组合确实无法满足指标，如实汇报可达性结论并建议用户切换到「自动」或「探索边界」模式。\n"
+            )
+        if self.design_mode == "explore":
+            return (
+                "\n\n## 当前设计模式：模式二 · 探索边界模式（explore）\n"
+                "本轮要求绕过常用拓扑库限制，直接进入深度探索：先用 `explain_rf_effects` / "
+                "`check_circuit_invariants` 明确物理信号通路边界（防止大电感/小电容阻断信号或低阻并联分流短路），"
+                "再调用 `run_boundary_exploration` 探索 2~8 元件陌生结构并汇报按元件数的可达域包络"
+                "（`envelope_by_n_elements`）。对表现优异的新结构可建议或调用 `save_learned_topology` 入库，"
+                "再用 `generate_build_plan` 建图交 ADS 签核。\n"
+            )
+        return (
+            "\n\n## 当前设计模式：自动模式（auto）\n"
+            "新设计先走模式一（`run_design_search`，默认开启多节排列组合与 `auto_escalate=true`）："
+            "常用拓扑库或组合可达时直接优选灵敏度最稳的方案；若判定 `unreachable_in_library`，"
+            "自动升级到模式二（`run_boundary_exploration`）在物理护栏保护下探索陌生拓扑并给出可达域结论。\n"
+        )
 
     def _system_prompt(self, call_cfg: dict) -> str:
-        """系统提示词 = 基线提示 + （非 2027 环境时的）兼容性附注。
+        """系统提示词 = 基线提示 + 当前设计模式指令 + （非 2027 环境时的）兼容性附注。
 
         基线提示里的 API 速查全部来自 2027 实机实测；其他版本上这些结论
         不应被当作事实使用，所以必须由附注明确声明。
         """
-        prompt = SYSTEM_PROMPT
+        prompt = SYSTEM_PROMPT + self._design_mode_prompt_addon()
         try:
             snap = tools_mod.compat_snapshot(call_cfg)
         except Exception:  # noqa: BLE001 — 快照失败不阻塞对话
@@ -1580,30 +2429,99 @@ class Turn:
 
     def run(self, emit):
         call_cfg = dict(self.cfg)
+        call_cfg["_stream_compatibility"] = {}
         if self.model:
             call_cfg["llm_model"] = self.model
         messages = [{"role": "system", "content": self._system_prompt(call_cfg)}]
         messages += self.history
+        # 本轮的用户需求 = 历史末尾连续的 user 消息（通常是最后一条）。上下文
+        # 溢出时它原样保留、永不进账本 —— 与"会话第一条 user"不是一回事。
+        request = []
+        for m in reversed(self.history):
+            if m.get("role") == "user":
+                request.insert(0, m)
+            else:
+                break
+        if not request:
+            request = [m for m in self.history if m.get("role") == "user"][-1:]
+        self._request_msgs = request
         warned_soft = False
         warned_hard = False
         # 预算很小时两级都不启用（阈值见 budget_warn_levels 的注释）
         _soft_at, _hard_at = budget_warn_levels(self.max_steps)
         _warnable = self.max_steps > 2 * _soft_at
 
-        log.info("==== 新一轮 ==== model=%s max_steps=%s 历史消息=%d 条 allow_python=%s",
-                 call_cfg.get("llm_model"), self.max_steps, len(self.history), self.allow_python)
+        log.info("==== 新一轮 ==== model=%s 安全上限=%s 步 时间上限=%.0fs 历史消息=%d 条 "
+                 "allow_python=%s", call_cfg.get("llm_model"), self.max_steps,
+                 self._time_limit_s, len(self.history), self.allow_python)
         _t0 = time.perf_counter()
 
         try:
-            for step in range(1, self.max_steps + 1):
+            # 2026-11-09 由 for range 改为 while：预算耗尽时先走自动续期判定
+            # （_maybe_extend_budget，只认跑过仿真的轮次），续期失败才总结收尾。
+            step = 0
+            while True:
+                # 单轮最长运行时间（安全带，2026-11-29）：到点转总结收尾，不自动延长。
+                if (self._time_limit_s > 0
+                        and (time.perf_counter() - _t0) >= self._time_limit_s):
+                    self.finished_reason = "time_limit"
+                    log.warning("本轮运行时间达到上限（%.0f s，%d 步），进入总结收尾",
+                                self._time_limit_s, step)
+                    self._finalize(call_cfg, messages, emit, (
+                        f"本轮运行时间已达到上限（{self._time_limit_s / 60:g} 分钟，"
+                        f"共 {step} 步），已停止新增操作并整理已有结果。"
+                        "未完成的部分可在下一轮继续；已执行的操作和产物会保留。"))
+                    return
+                # 预算耗尽：延长一次继续迭代，否则转「只基于已有信息」的总结。
+                # 检查放在自增之前（step 记录「已完成的请求轮数」）：续期兑现
+                # 的 extend_steps 步全部是真实请求轮，不被这次判定本身吃掉。
+                if step >= self.max_steps:
+                    if self._maybe_extend_budget(messages, emit):
+                        # 阈值随新预算重算；两级提醒允许在新阈值处再触发一次，
+                        # 否则模型看到的还是延长前那两条「剩 N 步」的旧数字
+                        _soft_at, _hard_at = budget_warn_levels(self.max_steps)
+                        _warnable = self.max_steps > 2 * _soft_at
+                        warned_soft = False
+                        warned_hard = False
+                        continue
+                    self.finished_reason = "halt" if self._halt_reason else "budget"
+                    log.warning("步数用尽（%d/%d），进入总结收尾",
+                                self.max_steps, self.max_steps)
+                    self._finalize(call_cfg, messages, emit)
+                    return
+                # 双计数副预算：实际执行的工具调用数达到独立上限（默认 0 不
+                # 启用）。与步数共用同一套续期判定；触发源是调用数时，两个
+                # 预算同步延长，保持口径一致。
+                if self._max_tool_calls and self.stats["calls"] >= self._max_tool_calls:
+                    if self._maybe_extend_budget(messages, emit, trigger="tool_calls"):
+                        _soft_at, _hard_at = budget_warn_levels(self.max_steps)
+                        _warnable = self.max_steps > 2 * _soft_at
+                        warned_soft = False
+                        warned_hard = False
+                        continue
+                    self.finished_reason = "budget"
+                    log.warning("工具调用数用尽（%d/%d），进入总结收尾",
+                                self.stats["calls"], self._max_tool_calls)
+                    self._finalize(call_cfg, messages, emit, (
+                        f"本轮已执行 {self.stats['calls']} 次工具调用"
+                        f"（上限 {self._max_tool_calls}），已停止新增操作并整理已有结果。"
+                        "未完成的部分可在下一轮继续；已执行的操作和产物会保留。"))
+                    return
+                step += 1
                 if self.cancelled():
+                    self.finished_reason = "cancelled"
                     log.info("轮次 %s 已取消（第 %d 步前停止）", self.turn_id, step)
                     emit({"type": "cancelled", "turn_id": self.turn_id,
                           "message": "已停止：不再发起新的模型请求和工具执行。"
                                      "正在执行的操作会在安全边界收尾。"})
                     return
+                self.steps_used = step
                 remaining = self.max_steps - step
-                emit({"type": "status", "text": f"正在思考…（第 {step}/{self.max_steps} 步）"})
+                # 状态文案不再显示"第 k/N 步"（2026-11-29）：上限只是安全带，日常
+                # 任务离它很远，显示出来只会让人以为任务快被掐断。续跑后标出段数。
+                where = (f"第 {step} 步" if self._segments == 1
+                         else f"第 {step} 步 · 第 {self._segments} 段")
+                emit({"type": "status", "text": f"正在思考…（{where}）"})
 
                 # 预算将尽：提醒模型收敛（tool 消息之后追加一条 user 提示是安全的）
                 # 预算本身就很小时不提醒，否则第一轮就喊「只剩 N 步」很奇怪
@@ -1633,12 +2551,35 @@ class Turn:
                         }
                     )
 
+                # 停滞提醒（2026-11-29）：与步数无关，连续重复且结果不变才触发；
+                # 一旦有新信息，_note_step_progress 会清零并允许下次再提醒。
+                if (self._stall_warn_at and self._stall_steps >= self._stall_warn_at
+                        and not self._stall_warned):
+                    self._stall_warned = True
+                    messages.append({"role": "user",
+                                     "content": STALL_HINT.format(steps=self._stall_steps)})
+                    emit({"type": "notice",
+                          "text": f"Agent 已连续 {self._stall_steps} 步重复同样的调用"
+                                  f"且没有新结果，已提醒改变策略。"})
+
                 _tllm = time.perf_counter()
-                messages = self._apply_context_budget(messages)
+                # 2026-11-28 F4：预算清洗与体量统计一次完成（过去同一步三次
+                # 全量扫描：预算内检查、_context_size、estimate_request 内部）。
+                # 2026-11-29：溢出时先走交接账本自动续跑（_fit_context），退路
+                # 才是旧的直接压缩。
+                messages, sent_chars = self._fit_context(messages, emit)
                 self._context_tools = self._tool_schemas(call_cfg)
-                self._emit_context_usage(emit, messages, call_cfg, "request")
+                # 强提醒已发出：把枚举/检索类工具物理移出工具表（2026-11-09），
+                # 阻止收尾阶段继续探索；过滤失败/清空则保留原表。
+                if warned_hard and self._prune_on_hard:
+                    self._context_tools = self._prune_exploratory_tools(
+                        self._context_tools)
+                request_sizes = (sent_chars,
+                                 model_context.estimate_request(messages, self._context_tools))
+                self._emit_context_usage(emit, messages, call_cfg, "request",
+                                         request_sizes=request_sizes)
                 on_reasoning, on_content = self._stream_context_callbacks(
-                    emit, messages, call_cfg)
+                    emit, messages, call_cfg, request_sizes=request_sizes)
 
                 msg, usage = llm.chat_stream(
                     call_cfg, messages, tools=self._context_tools,
@@ -1647,10 +2588,12 @@ class Turn:
                 _ms = int((time.perf_counter() - _tllm) * 1000)
                 self._accum_usage(usage, _ms / 1000)
                 self._emit_context_usage(emit, messages, call_cfg, "response", usage,
-                                         generated_chars=len(msg.get("content") or ""))
+                                         generated_chars=len(msg.get("content") or ""),
+                                         request_sizes=request_sizes)
 
                 # 模型流式请求无法中途打断；若取消发生在等待期间，直接丢弃
                 if self.cancelled():
+                    self.finished_reason = "cancelled"
                     log.info("轮次 %s 已取消（模型响应返回后丢弃）", self.turn_id)
                     emit({"type": "cancelled", "turn_id": self.turn_id,
                           "message": "已停止：模型响应已丢弃，未执行任何操作。"})
@@ -1660,6 +2603,7 @@ class Turn:
                 # messages —— 带回去部分服务会报错，思考也不该进对话历史
                 tool_calls = msg.get("tool_calls") or []
                 if not tool_calls:
+                    self.finished_reason = "complete"
                     content = msg.get("content") or ""
                     log.info("第 %d/%d 步 LLM 回复(%dms)，无工具调用，本轮结束（总计 %dms）",
                              step, self.max_steps, _ms,
@@ -1672,6 +2616,7 @@ class Turn:
 
                 # 流异常中断的响应里工具参数很可能没拼完 —— 绝不能进 ADS 执行
                 if msg.get("complete") is False:
+                    self.finished_reason = "interrupted"
                     log.warning("轮次 %s 模型流中断（带 %d 个工具调用），已阻止执行",
                                 self.turn_id, len(tool_calls))
                     emit({"type": "notice",
@@ -1695,15 +2640,28 @@ class Turn:
                         "tool_calls": tool_calls,
                     }
                 )
-                for tc in tool_calls:
-                    self._run_tool_call(messages, tc, emit)
+                # 2026-11-28 F1：整步全为只读白名单工具（≥2 个）时并行执行，
+                # 否则维持原串行路径（单工具零开销、行为零变化）。
+                mark = len(messages)          # 本步 tool 消息的起点（assistant 已入列）
+                self._run_tool_calls(messages, tool_calls, emit)
                 if self._halt_reason:
+                    self.finished_reason = "halt"
                     self._finalize(call_cfg, messages, emit, self._halt_reason)
                     return
+                # 停滞检测（2026-11-29）：连续多步没有任何新信息 → 停止新增操作
+                self._note_step_progress(messages, tool_calls, mark)
+                if self._stall_stop_at and self._stall_steps >= self._stall_stop_at:
+                    self.finished_reason = "stall"
+                    log.warning("轮次 %s 连续 %d 步没有任何新进展，进入总结收尾",
+                                self.turn_id, self._stall_steps)
+                    self._finalize(call_cfg, messages, emit, (
+                        f"连续 {self._stall_steps} 步重复同样的调用并得到同样的结果"
+                        "（没有任何新进展），已停止新增操作并整理已有结果。"
+                        "未完成的部分可在下一轮继续；已执行的操作和产物会保留。"))
+                    return
 
-            # 预算用尽：不再直接报错，先要一份「只基于已有信息」的总结
-            log.warning("步数用尽（%d/%d），进入总结收尾", self.max_steps, self.max_steps)
-            self._finalize(call_cfg, messages, emit)
+            # 预算耗尽的处理已移入 while 循环顶部的 step > max_steps 分支
+            # （2026-11-09：先自动续期判定，失败才 _finalize 总结收尾）。
         except llm.LLMError as e:
             log.error("LLM 调用失败: %s", e)
             emit({"type": "error", "message": str(e)})
@@ -1727,9 +2685,69 @@ class Turn:
         if not st["calls"]:
             return
         log.info("本轮汇总: 工具调用 %d 次（失败 %d，其中脚本执行失败 %d）；"
-                 "仿真 成功 %d / 失败 %d",
+                 "仿真 成功 %d / 失败 %d；步数 %d/%d%s",
                  st["calls"], st["failed"], st["script_failed"],
-                 st["sim_ok"], st["sim_failed"])
+                 st["sim_ok"], st["sim_failed"],
+                 self.steps_used, self.max_steps,
+                 f"（{self.finished_reason}）" if self.finished_reason else "")
+
+    def _maybe_extend_budget(self, messages: list, emit,
+                             trigger: str = "steps") -> bool:
+        """预算自然耗尽时的自动续期判定（2026-11-09）。
+
+        一次「调参 → 仿真 → 读数」的迭代往往比固定预算更长，仿真任务经常
+        在收尾前被掐断。这里只在**本轮真实执行过仿真**时延长预算继续迭代：
+        说明前 N 步不是空转，任务已进入仿真迭代区，续期比立即收尾划算。
+        任何一项不满足都返回 False，走原有总结收尾，行为不回退：
+
+        * ``budget_auto_extend`` 开启且 ``budget_extend_steps`` > 0；
+        * 已延长次数 < ``budget_extend_max``；
+        * 本轮执行过仿真工具（``sim_ok + sim_failed`` >= 1）；
+        * 非重复失败停机（``_halt_reason`` 为空）、未取消。
+
+        ``trigger="tool_calls"`` 表示由双计数副预算（工具调用数上限）触发：
+        步数与调用数两个预算同步延长，避免延长后立刻被另一个口径再次掐断。
+        """
+        if not self._auto_extend or self._extend_steps <= 0:
+            return False
+        if self._extend_used >= self._extend_max:
+            return False
+        if self._halt_reason or self.cancelled():
+            return False
+        if self.stats["sim_ok"] + self.stats["sim_failed"] < 1:
+            return False
+        self._extend_used += 1
+        self.max_steps += self._extend_steps
+        if trigger == "tool_calls":
+            self._max_tool_calls += self._extend_steps
+            text = (f"检测到本轮已执行仿真，预算自动延长：工具调用上限 "
+                    f"+{self._extend_steps}（现 {self._max_tool_calls} 次）、"
+                    f"步数 +{self._extend_steps}（现共 {self.max_steps} 步），"
+                    "继续当前迭代。")
+        else:
+            text = (f"检测到本轮已执行仿真，步数预算自动延长 "
+                    f"{self._extend_steps} 步（现共 {self.max_steps} 步），"
+                    "继续当前迭代。")
+        messages.append({"role": "user",
+                         "content": EXTEND_HINT.format(
+                             steps=self._extend_steps, total=self.max_steps)})
+        emit({"type": "notice", "text": text})
+        log.info("轮次 %s 预算自动延长 +%d 步（现 %d；已执行仿真 %d 次）",
+                 self.turn_id, self._extend_steps, self.max_steps,
+                 self.stats["sim_ok"] + self.stats["sim_failed"])
+        return True
+
+    @staticmethod
+    def _prune_exploratory_tools(schemas: list) -> list:
+        """强提醒后裁剪枚举/检索类工具（_EXPLORATORY_TOOLS，2026-11-09）。
+
+        收尾阶段再做发现/检索几乎必然挤占最后的收敛动作；物理移除比口头
+        劝阻可靠。过滤结果为空说明环境本就只剩枚举类工具，保留原表避免
+        把模型变成「无工具可用」。
+        """
+        pruned = [t for t in schemas
+                  if t.get("function", {}).get("name") not in _EXPLORATORY_TOOLS]
+        return pruned or schemas
 
     def _finalize(self, call_cfg: dict, messages: list, emit, reason: str = ""):
         """步数用尽：不再带工具地问最后一轮，把已有信息整理成结论。
@@ -1748,10 +2766,12 @@ class Turn:
         emit({"type": "notice", "text": reason})
         try:
             _tllm = time.perf_counter()
-            messages = self._apply_context_budget(
+            # 2026-11-28 F4：与 run() 主循环同款，清洗+统计一次完成。
+            messages, sent_chars = self._apply_context_budget_sized(
                 messages + [{"role": "user", "content": reason + "\n" + FINALIZE_HINT}])
             self._context_tools = None
-            self._emit_context_usage(emit, messages, call_cfg, "request")
+            request_sizes = (sent_chars, model_context.estimate_request(messages))
+            self._emit_context_usage(emit, messages, call_cfg, "request", request_sizes=request_sizes)
             # 总结轮正文也要流式下发（2026-11-05）。过去 forward_content=False，
             # 用户只看到一行"正在整理已有结果…"然后长时间没有任何变化——
             # 而总结轮恰恰是最长的一次生成（几千字、可能十几秒）。现在增量
@@ -1759,14 +2779,15 @@ class Turn:
             # `_stream_entry` 就地替换，不会重复追加。总结失败时 content=""，
             # 兜底文案走 assistant 事件，同样**替换**掉半截气泡，不留残句。
             on_reasoning, on_content = self._stream_context_callbacks(
-                emit, messages, call_cfg, forward_content=True)
+                emit, messages, call_cfg, forward_content=True, request_sizes=request_sizes)
             msg, usage = llm.chat_stream(
                 call_cfg, messages,
                 tools=None, on_reasoning=on_reasoning, on_content=on_content,
             )
             self._accum_usage(usage, time.perf_counter() - _tllm)
             self._emit_context_usage(emit, messages, call_cfg, "response", usage,
-                                     generated_chars=len(msg.get("content") or ""))
+                                     generated_chars=len(msg.get("content") or ""),
+                                     request_sizes=request_sizes)
             if self.cancelled():
                 emit({"type": "cancelled", "turn_id": self.turn_id})
                 return
@@ -1791,8 +2812,29 @@ class Turn:
                   "stats": self._stats_payload(call_cfg.get("llm_model"))})
 
     def _run_tool_call(self, messages, tc, emit):
+        """串行执行单个工具调用（2026-11-28 F1 重构为三段式）。
+
+        门禁（_prepare_tool_call）→ 执行（_dispatch_tool）→ 提交
+        （_commit_tool_result），与重构前的单函数行为逐行等价。拆分成三段
+        是为了并行编排（_run_tool_calls_parallel）：只把「工具核心执行」
+        放进线程池，门禁与提交留在主线程按原顺序执行。签名保持
+        (messages, tc, emit) 不变 —— 多处测试直接调用本方法。
+        """
+        plan = self._prepare_tool_call(messages, tc, emit)
+        if plan is None:
+            return
+        result, ok = self._dispatch_tool(plan, emit)
+        self._commit_tool_result(plan, result, ok, emit, messages)
+
+    def _prepare_tool_call(self, messages, tc, emit):
+        """执行前门禁（2026-11-28 F1）：取消/参数/附件守卫/重复失败停机。
+
+        与重构前 _run_tool_call 前半段逐行等价（含全部副作用：emit、
+        messages.append、stats 计数）。通过则返回执行计划 dict；被拦截时
+        该调用的应答消息已补齐，返回 None（并行编排据此跳过重放）。
+        """
         name = tc.get("function", {}).get("name", "")
-        raw_args = tc.get("function", {}).get("arguments") or "{}"
+        raw_args = tc.get("function", {}).get("arguments", "{}")
         # 工具耗时：面板过去只有状态栏一个"已用 Ns"的实时计时，事件一过就没了，
         # 回看时看不出慢在哪一步（2026-11-05）。这里用后端自己的时钟量一次，
         # 随 tool_result 一起下发，面板只负责显示 —— 不信任界面线程的计时。
@@ -1811,10 +2853,15 @@ class Turn:
                 "content": json.dumps({"error": "cancelled_by_user"},
                                       ensure_ascii=False),
             })
-            return
+            return None
 
         try:
-            args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            if not isinstance(args, dict):
+                raise ValueError("参数必须是 JSON 对象")
+            canonical_args = json.dumps(args, sort_keys=True, ensure_ascii=False,
+                                        allow_nan=False)
+            canonical_args.encode("utf-8")
         except json.JSONDecodeError as e:
             # 参数没拼完/写坏了还照执行 = 拿空参数去改设计 —— 过去这会静默
             # 变成 args={} 发给 build_schematic，属于最危险的静默失败
@@ -1825,14 +2872,14 @@ class Turn:
                                     elapsed_ms=(time.perf_counter() - _t_tool0) * 1000.0)
             self.stats["calls"] += 1
             self.stats["failed"] += 1
-            return
-        if not isinstance(args, dict):
-            summary = {"error": f"工具 {name} 的参数必须是 JSON 对象，已阻止执行。"}
+            return None
+        except (TypeError, ValueError, RecursionError) as e:
+            summary = {"error": f"工具 {name} 的参数无效，已阻止执行。{e}"}
             self._emit_tool_message(messages, tc, name, summary, emit, ok=False,
                                     elapsed_ms=(time.perf_counter() - _t_tool0) * 1000.0)
             self.stats["calls"] += 1
             self.stats["failed"] += 1
-            return
+            return None
 
         # A partial imported netlist is useful for read-only diagnosis, but it
         # must not authorize a derived ADS mutation or a misleading simulation.
@@ -1840,9 +2887,9 @@ class Turn:
         # is not blocked by an old attachment in conversation history.
         latest_user_text = next((str(m.get("content") or "") for m in reversed(messages)
                                  if m.get("role") == "user"), "")
-        schematic_mutations = {"build_schematic", "set_design_variables",
+        schematic_mutations = {"build_schematic", "set_design_variables", "annotate_rf_chain",
                                "run_python", "run_simulation",
-                               "run_design_optimization"}
+                               "run_design_optimization", "run_optimization"}
         if (name in schematic_mutations
                 and ("SCHEMATIC_IMPORT_STATUS=INCOMPLETE" in latest_user_text
                      or "SCHEMATIC_ADS_MAPPING_STATUS=BLOCKED" in latest_user_text)):
@@ -1856,19 +2903,37 @@ class Turn:
                                     elapsed_ms=(time.perf_counter() - _t_tool0) * 1000.0)
             self.stats["calls"] += 1
             self.stats["failed"] += 1
-            return
+            return None
 
         # 相同参数的失败调用最多尝试三次；成功或变更参数不阻断。
-        attempt_key = (name, json.dumps(args, sort_keys=True, ensure_ascii=False, default=str))
+        # 2026-11-28 F1：本门禁永远在主线程执行 —— 并行编排先对整步跑完
+        # 全部门禁、再放行 worker，所以「失败 3 次停机」必然先于同批其他
+        # 调用的执行（并行不会让被停机的调用漏进线程池）。
+        attempt_key = (name, canonical_args)
         if self._halt_reason or self._failed_attempts.get(attempt_key, 0) >= 3:
             self._halt_reason = self._halt_reason or (
                 f"工具 {name} 使用相同参数已失败 3 次，已阻止重复执行并整理阻塞原因。")
             self._emit_tool_message(messages, tc, name, {"error": self._halt_reason}, emit)
-            return
+            return None
 
         if name == "publish_design_result":
             args = self._reuse_recent_simulation(args)
 
+        return {"tc": tc, "name": name, "args": args,
+                "canonical_args": canonical_args, "attempt_key": attempt_key,
+                "t0": _t_tool0}
+
+    def _dispatch_tool(self, plan, emit):
+        """工具核心执行（2026-11-28 F1）：唯一会被放进线程池并发跑的段落。
+
+        只做执行与结果归一（含作业登记/清理），不碰 messages、stats、
+        _failed_attempts、_last_sim —— 共享状态全部由提交段在主线程按序
+        收敛。emit 允许是缓冲器（并行路径传 list.append），事件由重放阶段
+        按原顺序统一下发。异常语义与重构前一致：未捕获异常向上抛
+        （AdsToolError 由 run() 捕获终止整轮并收尾）。
+        """
+        name = plan["name"]
+        args = plan["args"]
         if tools_mod.is_local(name):
             emit({"type": "tool_call", "name": name, "arguments": args})
             log.debug("工具 %s 参数: %s", name, json.dumps(args, ensure_ascii=False)[:2000])
@@ -1887,8 +2952,8 @@ class Turn:
                               "job_id": job_id}
                 result.setdefault("job_id", job_id)
                 rec_state = str(result.get("state") or "")
-                if rec_state in ("", "succeeded", "failed", "cancelled",
-                                 "timed_out"):
+                if rec_state in ("", "submit_failed", "succeeded", "failed",
+                                 "cancelled", "timed_out"):
                     # 终态（或提交就没成功）才移除登记；worker 还没退出的
                     # 情况保留登记，之后仍可 cancel / inspect。
                     self.clear_job(job_id)
@@ -1901,7 +2966,9 @@ class Turn:
                     log.exception("本地工具 %s 未捕获异常: %s: %s",
                                   name, type(e).__name__, e)
                     result = {"error": f"{type(e).__name__}: {e}"}
-            ok = not bool(result.get("error"))
+            if not isinstance(result, dict):
+                result = {"error": f"工具 {name} 返回了非对象结果"}
+            ok = not result.get("error") and result.get("ok") is not False
         elif model_tools.is_model_tool(name):
             # 模型包工具：工作区由可信上下文绑定（model_tools 自己去问 ADS），
             # LLM 传进来的路径一律不采信 —— 它只给 package_id / library / cell。
@@ -1914,7 +2981,7 @@ class Turn:
                 else:
                     result = model_tools.ADS_HANDLERS[name](
                         self.cfg, args, cancel_event=self.cancel_event)
-                ok = not bool(result.get("error"))
+                ok = not result.get("error") and result.get("ok") is not False
             except model_tools.ModelToolError as e:
                 result = {"error": str(e)}
                 ok = False
@@ -1934,27 +3001,22 @@ class Turn:
             # 2026-10-30 取消链：普通 ADS 工具派发前生成 job_id 并登记，
             # /chat/cancel → propagate_cancel 用它调 toolserver /cancel；
             # 同一 job_id 传给 tools.call（/execute body），端到端同一身份。
-            import inspect
             import uuid
             job_id = uuid.uuid4().hex
             result = None
             self.register_job(job_id, name, kind="ads")
             # 兼容旧签名：job_id 是本轮新增的**可选**参数。老版本 tools.call
-            # 或测试替身只有 (cfg, name, args)。用签名探测决定要不要传，绝不
-            # 靠"先 TypeError 再重试"——那会把一次真实写入执行两遍。
-            pass_job_id = True
-            try:
-                params = inspect.signature(tools_mod.call).parameters
-                pass_job_id = ("job_id" in params
-                               or any(p.kind is inspect.Parameter.VAR_KEYWORD
-                                      for p in params.values()))
-            except (TypeError, ValueError):   # C 扩展 / 无签名可查
-                pass_job_id = True
+            # 或测试替身只有 (cfg, name, args)。签名探测结果进程内缓存
+            # （2026-11-28 F6）—— 每次工具调用都 inspect.signature 全量扫描
+            # 纯属浪费。仍然绝不靠"先 TypeError 再重试"执行真实写入；下面的
+            # TypeError 兜底只用于「参数绑定就失败、工具体从未执行」的场景。
+            pass_job_id = _tools_call_accepts_job_id()
+            if not pass_job_id:
+                log.debug("tools.call 无 job_id 参数，按旧签名派发 %s", name)
             try:
                 if pass_job_id:
                     result = tools_mod.call(self.cfg, name, args, job_id=job_id)
                 else:
-                    log.debug("tools.call 无 job_id 参数，按旧签名派发 %s", name)
                     result = tools_mod.call(self.cfg, name, args)
                 # run_python 内部报错会用 {"ok": False}，不能只看有没有 error 字段，
                 # 否则面板会把一次失败的 Python 执行标成 ✅，看不出到底失败没有。
@@ -1962,6 +3024,21 @@ class Turn:
                     ok = False
                 else:
                     ok = bool(result.get("ok", True)) if isinstance(result, dict) else True
+            except TypeError:
+                # 2026-11-28 F6 缓存兜底：签名探测是进程级缓存，测试里 patch
+                # 进来的替身可能只有旧签名 (cfg, name, args)。重新探测一次，
+                # 只有当确实没有 job_id 形参时才降级旧签名重试 —— 那说明刚才
+                # 的调用在参数绑定阶段就失败、工具体从未执行，重试不会把任何
+                # 写操作执行两遍；其余 TypeError 属工具内部错误，照常上抛。
+                if pass_job_id and not _tools_call_accepts_job_id(refresh=True):
+                    log.debug("tools.call 替身签名不含 job_id，降级旧签名重派 %s", name)
+                    result = tools_mod.call(self.cfg, name, args)
+                    if "error" in result:
+                        ok = False
+                    else:
+                        ok = bool(result.get("ok", True)) if isinstance(result, dict) else True
+                else:
+                    raise
             except tools_mod.AdsToolTimeout as e:
                 result = {"error": str(e), "kind": "exec_timeout",
                           "job_id": getattr(e, "job_id", "") or job_id}
@@ -1983,15 +3060,39 @@ class Turn:
                     self.mark_job(job_id, "timed_out_wait")
                 else:
                     self.clear_job(job_id)
+        return result, ok
 
+    def _commit_tool_result(self, plan, result, ok, emit, messages):
+        """提交段（2026-11-28 F1）：主线程按 tool_calls 原顺序执行。
+
+        _failed_attempts / summary / emit / stats / _last_sim / messages
+        全部在这里收敛 —— 并行路径重放时逐个调用本方法，共享状态变更顺序
+        与串行完全一致。stats/_failed_attempts 仍走 _state_lock，只为防御
+        未来把提交挪进 worker；串行路径无竞争，开销可忽略。
+        """
+        name = plan["name"]
+        args = plan["args"]
+        tc = plan["tc"]
+        attempt_key = plan["attempt_key"]
+        _t_tool0 = plan["t0"]
         if ok:
-            self._failed_attempts.pop(attempt_key, None)
+            with self._state_lock:
+                self._failed_attempts.pop(attempt_key, None)
         else:
-            self._failed_attempts[attempt_key] = self._failed_attempts.get(attempt_key, 0) + 1
+            with self._state_lock:
+                self._failed_attempts[attempt_key] = self._failed_attempts.get(attempt_key, 0) + 1
 
         summary = json.dumps(result, ensure_ascii=False, default=str)
         if len(summary) > MAX_SUMMARY_CHARS:
-            summary = summary[:MAX_SUMMARY_CHARS] + " …(截断)"
+            # 2026-11-28 F6：超长先浅剪枝再序列化 —— 过去硬截 1200 字，截断
+            # 预算全花在 traces/points 这类大数组上，面板摘要看不到
+            # ok/error/关键标量。剪枝只影响本 emit 摘要与日志；回填 messages
+            # 的工具消息走 _summarize_tool_result / _compress_trace_result，
+            # 语义不变。
+            summary = json.dumps(_prune_result_for_summary(result),
+                                 ensure_ascii=False, default=str)
+            if len(summary) > MAX_SUMMARY_CHARS:
+                summary = summary[:MAX_SUMMARY_CHARS] + " …(截断)"
         # 完整工具回显只进后台日志（logs/backend.log），面板折叠区留给思考内容
         log.debug("工具 %s 结果(ok=%s): %s", name, ok, summary[:4000])
         event = {"type": "tool_result", "name": name, "ok": ok, "summary": summary,
@@ -2004,15 +3105,21 @@ class Turn:
         emit(event)
 
         # 每轮汇总的计数（与 tools.describe_result 同一套判定）
-        st = self.stats
-        st["calls"] += 1
-        if not ok:
-            st["failed"] += 1
-        if (name == "run_python" and isinstance(result, dict)
-                and "error" not in result and result.get("ok") is False):
-            st["script_failed"] += 1
+        # 2026-11-28 F1：计数收进 _state_lock —— 并行路径的提交段虽在主线程
+        # 按序执行，锁只防御未来结构调整；串行路径无竞争，开销可忽略。
+        with self._state_lock:
+            st = self.stats
+            st["calls"] += 1
+            if not ok:
+                st["failed"] += 1
+            if (name == "run_python" and isinstance(result, dict)
+                    and "error" not in result and result.get("ok") is False):
+                st["script_failed"] += 1
+            if name == "run_simulation":
+                st["sim_ok" if ok else "sim_failed"] += 1
+        # _last_sim 更新保持主线程无锁：run_simulation 不在并行白名单，走到
+        # 这里的调用全部来自串行路径，「后完成者覆盖」语义不变。
         if name == "run_simulation":
-            st["sim_ok" if ok else "sim_failed"] += 1
             if (ok and isinstance(result, dict) and result.get("status") == "done"
                     and result.get("dataset_path")):
                 # 来源 ID 在**仿真开始**时生成（见下方 begin 记录），
@@ -2067,6 +3174,85 @@ class Turn:
                     ensure_ascii=False, default=str),
             }
         )
+
+    def _dispatch_tool_safe(self, plan, sink):
+        """worker 侧执行（2026-11-28 F1）：异常带回主线程，重放时原样上抛。
+
+        为什么不在线程里直接抛：并行路径要求「先全部执行完、再按原顺序
+        emit/提交」，中途抛异常会打乱重放顺序；把异常当结果带回，重放到
+        该调用时原样 raise —— 与串行路径「第 k 个调用抛异常终止整轮」语义
+        完全一致（BaseException 一并带回，在重放点抛出，run() 外层照常处理）。
+        """
+        try:
+            result, ok = self._dispatch_tool(plan, sink)
+            return result, ok, None
+        except BaseException as exc:  # noqa: BLE001 — 原样带回，重放时再抛
+            return None, False, exc
+
+    def _run_tool_calls(self, messages, tool_calls, emit):
+        """一步工具调用的编排入口（2026-11-28 F1）。
+
+        整步 tool_calls ≥2 且全部命中只读白名单（_parallel_safe_tool）才
+        并行；命中任一写/仿真/脚本/模型导入类、或只有单个调用时，维持原
+        串行路径 —— 单工具零开销，行为零变化。
+        """
+        if (len(tool_calls) >= 2 and all(
+                _parallel_safe_tool(tc.get("function", {}).get("name", ""))
+                for tc in tool_calls)):
+            self._run_tool_calls_parallel(messages, tool_calls, emit)
+            return
+        for tc in tool_calls:
+            self._run_tool_call(messages, tc, emit)
+
+    def _run_tool_calls_parallel(self, messages, tool_calls, emit):
+        """只读工具并发执行（2026-11-28 F1）。顺序契约（与串行逐步对齐）：
+
+        1. 主线程按 tool_calls 原序跑完全部门禁 ——「同参数失败 3 次停机」
+           因此必然先于任何 worker 执行（停机场景的同批调用不会漏进线程池）；
+        2. 通过门禁的调用交 ThreadPoolExecutor（max_workers=min(4, N)）并发
+           执行工具核心；worker 只跑 _dispatch_tool，不碰任何共享状态；
+        3. 全部完成后按原 tool_calls 顺序重放：门禁事件、执行事件、
+           _commit_tool_result（stats/_failed_attempts/_last_sim/messages）
+           逐个按序执行 —— UI 事件顺序稳定，共享状态变更顺序与串行一致；
+        4. 重放中遇到 worker 带回的异常原样上抛、终止本步（后续结果丢弃，
+           由 run() 的 except 收尾）—— 与串行语义一致。
+
+        并发安全性：ADS HTTP 客户端无模块级共享连接（urllib 每次调用新建
+        Request），tools.call 多线程并发安全；rf 三件套走 mcp_bridge 子进程
+        桥的纯查询。白名单工具全部只读（见 _PARALLEL_READ_ONLY_TOOLS 注释）。
+        """
+        jobs = []
+        for tc in tool_calls:
+            gate_buf = []
+            plan = self._prepare_tool_call(messages, tc, gate_buf.append)
+            jobs.append([plan, gate_buf, [], None, False, None])
+        runnable = [j for j in jobs if j[0] is not None]
+        if len(runnable) >= 2:
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=min(4, len(runnable)),
+                    thread_name_prefix="toolpar") as pool:
+                futs = [pool.submit(self._dispatch_tool_safe, j[0], j[2].append)
+                        for j in runnable]
+                for j, fut in zip(runnable, futs):
+                    j[3], j[4], j[5] = fut.result()
+        else:
+            for j in runnable:
+                try:
+                    j[3], j[4] = self._dispatch_tool(j[0], j[2].append)
+                except BaseException as exc:  # noqa: BLE001 — 重放时原样上抛
+                    j[5] = exc
+                    break
+        for plan, gate_buf, exec_buf, result, ok, exc in jobs:
+            for ev in gate_buf:
+                emit(ev)
+            if plan is None:
+                continue
+            for ev in exec_buf:
+                emit(ev)
+            if exc is not None:
+                raise exc
+            self._commit_tool_result(plan, result, ok, emit, messages)
 
     def _record_simulation(self, args: dict, result: dict) -> str:
         """把一次成功的 run_simulation 落成**可信执行记录**，返回 simulation_id。
@@ -2250,31 +3436,39 @@ class Turn:
         （绝不谎报"已取消"）。注意：run_python 的常驻 _PY_ENV 变量**不会**
         进入计算进程，需要的数据必须经 inputs 显式传入。
         """
+        code = args.get("code")
+        if not isinstance(code, str) or not code.strip():
+            return {"error": "run_compute 需要 code 参数（纯计算 Python 代码，"
+                             "结果赋给变量 result）"}
+        inputs = args.get("inputs")
+        if inputs is None:
+            inputs = {}
+        elif not isinstance(inputs, dict):
+            return {"error": "run_compute 的 inputs 必须是 JSON 对象"}
+        missing = [key for key in _initial_compute_input_keys(code) if key not in inputs]
+        if missing:
+            names = "、".join(repr(key) for key in missing)
+            return {"error": f"计算未执行：inputs 缺少 {names}。"
+                             "请在 run_compute 调用中传入这些值。",
+                    "kind": "missing_compute_inputs", "missing_inputs": missing,
+                    "job_id": job_id, "state": "submit_failed"}
+        try:
+            raw_timeout = args.get("timeout_s")
+            timeout_s = None if raw_timeout is None else float(raw_timeout)
+            if timeout_s is not None and (not math.isfinite(timeout_s) or timeout_s <= 0):
+                raise ValueError("timeout_s 超出有效范围")
+        except (TypeError, ValueError, OverflowError):
+            return {"error": "run_compute 的 timeout_s 必须是大于 0 的有限秒数"}
         mgr = _get_compute_manager(self.cfg)
         if mgr is None:
             return {"error": "计算 worker 不可用：compute_manager 未加载"
                              "（检查安装包是否包含 compute_worker.py / "
                              "compute_manager.py，见 release_manifest）"}
-        code = str(args.get("code") or "").strip()
-        if not code:
-            return {"error": "run_compute 需要 code 参数（纯计算 Python 代码，"
-                             "结果赋给变量 result）"}
-        inputs = args.get("inputs")
-        if not isinstance(inputs, dict):
-            inputs = {}
-        try:
-            timeout_s = float(args.get("timeout_s") or 0) or None
-        except (TypeError, ValueError):
-            timeout_s = None
         label = str(args.get("label") or "run_compute").strip()[:80]
         submit_kwargs = {"code": code, "inputs": inputs,
                          "timeout_s": timeout_s, "label": label}
         try:
-            mgr.submit(job_id, **submit_kwargs)
-        except TypeError:
-            # 计算管理器接口没有 label 形参 —— 去掉再试（接口演进兼容）
-            submit_kwargs.pop("label", None)
-            mgr.submit(job_id, **submit_kwargs)
+            submitted = mgr.submit(job_id, **submit_kwargs)
         except Exception as e:  # noqa: BLE001 — 队列满 / 缺依赖 / 提交失败
             exc_name = type(e).__name__
             kind = "compute_error"
@@ -2289,13 +3483,8 @@ class Turn:
                  job_id, timeout_s or "默认", label)
         # 后端侧等待预算 = 作业预算 + 排队/启动/回收余量；worker 内部有
         # 自己的看门狗硬预算，这里只是兜底。
-        wait_budget = (timeout_s or 600.0) + 120.0
-        rec = None
-        try:
-            rec = mgr.wait(job_id, timeout_s=wait_budget,
-                           cancel_check=self.cancelled)
-        except TypeError:
-            rec = mgr.wait(job_id, timeout_s=wait_budget)
+        wait_budget = submitted["timeout_s"] + 120.0
+        rec = mgr.wait(job_id, timeout_s=wait_budget, cancel_check=self.cancelled)
         if rec is None:
             rec = mgr.inspect(job_id) or {}
         state = str(rec.get("state") or "")
@@ -2354,6 +3543,78 @@ class Turn:
             return self._run_design_optimization(args, emit)
         if name == "build_data_display":
             return self._build_data_display(args)
+        # rftools 离线计算器（rftools-mcp 子进程桥，2026-11-05）
+        if name in ("rf_quick_calc", "rf_calc_info", "list_rf_calculators"):
+            import mcp_bridge
+            if name == "list_rf_calculators":
+                return mcp_bridge.list_calculators(args)
+            if name == "rf_calc_info":
+                return mcp_bridge.calculator_info(args)
+            return mcp_bridge.run_calculation(args)
+        # RF 链路图 → 原理图第二象限注释（内部驱动 build_schematic）
+        if name == "annotate_rf_chain":
+            import rfchain_annot
+            return rfchain_annot.annotate_rf_chain(self.cfg, args)
+        # draw.io 云端打开（默认被配置关闭，见 drawio_url.open_in_drawio）
+        if name == "open_in_drawio":
+            import drawio_url
+            return drawio_url.open_in_drawio(self.cfg, args)
+        if name == "run_optimization":
+            def track_job(job_id, state):
+                if state == "running":
+                    self.register_job(job_id, name, kind="optimization")
+                elif state == "settled":
+                    self.clear_job(job_id)
+                else:
+                    self.mark_job(job_id, state)
+
+            return tools_mod.run_optimization_handler(
+                self.cfg, args, cancel_event=self.cancel_event, on_job_state=track_job)
+        # 模式一：拓扑检索 / 快评 / 编排搜索 / 确定性建图计划（2026-11-29 迭代 2）
+        if name == "search_topologies":
+            import design_search
+            return design_search.search_topologies_handler(args)
+        if name == "get_topology":
+            import design_search
+            return design_search.get_topology_handler(args)
+        if name == "evaluate_circuit":
+            import design_search
+            return design_search.evaluate_circuit_handler(args)
+        if name == "run_design_search":
+            import design_search
+            eff_args = dict(args or {})
+            if self.design_mode == "library":
+                eff_args["auto_escalate"] = False
+            elif self.design_mode == "auto" and "auto_escalate" not in eff_args:
+                eff_args["auto_escalate"] = True
+            return design_search.run_design_search_handler(eff_args)
+        if name == "generate_build_plan":
+            return tools_mod.generate_build_plan_handler(args)
+        # 物理理论框架 & 模式二（探索边界）本地工具（2026-11-30）
+        if name == "explain_rf_effects":
+            import rf_invariants
+            return rf_invariants.explain_element_effects_handler(args)
+        if name == "check_circuit_invariants":
+            import rf_invariants
+            return rf_invariants.check_invariants_handler(args)
+        if name == "run_boundary_exploration":
+            if self.design_mode == "library":
+                return {
+                    "error": "当前处于「拓扑库模式（library）」，已禁止陌生拓扑探索；"
+                             "如需深度探索边界，请切换到「自动模式」或「探索边界模式」。"
+                }
+            import boundary_explore
+            return boundary_explore.run_boundary_exploration_handler(args)
+        if name == "save_learned_topology":
+            if self.design_mode == "library":
+                return {
+                    "error": "当前处于「拓扑库模式（library）」，不写入习得拓扑；"
+                             "请切换到「自动模式」或「探索边界模式」。"
+                }
+            import boundary_explore
+            return boundary_explore.save_learned_topology_handler(args)
+        if name == "rf_physical_limits":
+            return tools_mod.rf_physical_limits_handler(args)
         return {"error": f"未知的本地工具: {name}"}
 
     def _build_data_display(self, args: dict) -> dict:

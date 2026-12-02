@@ -630,7 +630,16 @@ port = 8761
 token =
 
 [agent]
-max_tool_steps = 30
+max_tool_steps = 300
+turn_time_limit_s = 3600
+stall_warn_steps = 4
+stall_stop_steps = 8
+budget_auto_segment = true
+handoff_budget_chars = 12000
+budget_auto_extend = true
+budget_extend_steps = 20
+budget_extend_max = 1
+budget_max_tool_calls = 0
 sim_timeout = 900
 sim_off_main_thread = true
 

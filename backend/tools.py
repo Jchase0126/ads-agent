@@ -134,6 +134,14 @@ SIMULATION_CALL_RULES = {
         "仿真链路恢复与电路指标达标分别判断；ADS 仿真数据不得称为硬件实测。"
         "依赖指纹 incomplete 需如实保留，并与仿真加载失败区分，不得改写成 complete。"
     ),
+    # 优化回路（run_optimization，2026-11-11 契约 §1.5）：结论纪律单列一条。
+    # 注意：_SIMULATION_RULE_BINDINGS 的绑定循环在文件中部已经跑完，本波既有行
+    # 一律不动 —— 这条规则由下面 run_optimization 工具条目直接拼进 description；
+    # 第二波 lead 若要把它绑到别的工具，往 _SIMULATION_RULE_BINDINGS 里补即可。
+    "optimization": (
+        "【优化结论纪律】优化结论必须由优化作业内新鲜仿真复核；"
+        "代理模型预测值不得写入结论；包络外选点必须如实标记。"
+    ),
 }
 
 TOOLS = [
@@ -312,7 +320,11 @@ TOOLS = [
                 "（不独占整行）；共享 GND 按伙伴引脚就近挂置；偏置/供电围绕所服务"
                 "器件组织；隔离电阻等竖放桥自动选文字干净且连线不穿字的落位；"
                 "威尔金森/分配器类一分二~一分五自动对称；标注避让、GROUND 朝向、"
-                "变量/控制器排位、端口朝向全部自动。给任何实例写了坐标则按 explicit "
+                "端口朝向全部自动。布局按四象限模板分区（R-36..R-39，信息级）："
+                "上左区(x<0,y>0)=INCLUDE/VAR/MSUB/控制器（逐行上移防互压），"
+                "上右区(x>0,y>0)=NOTE/TEXT/EQN 文字注释，下区(y≤0)=主电路"
+                "（x 从 0 起、最高点 y≤0，与注释区留≥1.0 间隔；原点为分界）。"
+                "给任何实例写了坐标则按 explicit "
                 "尊重手工位置。电气拓扑不受布局影响。"
                 "\nlayout=auto 的硬边界（R-20）：只支持**空设计**或 recreate=true（先备份再清空重建）。设计里已有实例时再调 auto 会直接报错——增量追加必须给每个新实例显式写 x/y。另：auto 会剥掉 mirror、并把共享地拆成 GND_local2/3…，这些是自动结果，不要当成后续调用的输入。"
                 "\n端口首选 ads_simulation:TermG：单引脚、自带地参考（网表第二节点即全局地），"
@@ -347,7 +359,7 @@ TOOLS = [
                                   "description": "true = 清空重建（先备份，失败拒绝）；默认 false = 追加"},
                     "layout": {"type": "string",
                                "enum": ["auto", "explicit"],
-                               "description": "auto = 按信号流自动布局（推荐；instances 全部"
+                               "description": "auto = 按信号流自动布局，四象限模板：上左=INCLUDE/VAR/MSUB/控制器，上右=NOTE/TEXT/EQN，下区=主电路（R-36..R-39）（推荐；instances 全部"
                                               "不写坐标时缺省即 auto）；explicit = 用给定的 x/y"},
                     "allow_large_geometry": {"type": "boolean",
                                              "description": "绕过 R-19 尺度门禁的应急开关：确需超长导线时才设 true。正常布局请改坐标，不要用它掩盖尺度错误"},
@@ -1215,6 +1227,28 @@ TOOLS = [
                     "on_error": {"type": "string", "enum": ["stop", "continue"]},
                     "model_conditions": {"type": "object"},
                     "reference_ohm": {"type": "number"},
+                    "snap_standard_values": {
+                        "type": "boolean",
+                        "description": (
+                            "连续参数优化（kind=continuous）开启后：每个候选的变量值在"
+                            "写入 ADS 前吸附到最近的 E 系列常用值再仿真，仿真出来的"
+                            "指标才对应可采购的值。只吸附电阻/电容/电感类单位"
+                            "（Ohm/F/H 及 SI 前缀，如 nH/pF/kOhm）；长度、频率、"
+                            "无量纲等变量一律不动。默认 false（不吸附）。每轮的"
+                            "吸附明细（raw→std、pct_err、未吸附项）记在 "
+                            "optimization.iterations[].snap"
+                        ),
+                    },
+                    "snap_tolerance_pct": {
+                        "type": "number",
+                        "description": (
+                            "吸附所用 E 系列由容差（%）决定（IEC 60063，同 rfcalc 的 "
+                            "standard_value）：0.1→E192、1→E96、5→E24、10→E12、"
+                            "20→E6；取中间值时落到不大于它的那一档（如 7→E24、"
+                            "15→E12）。只写 0.1/1/5/10/20 之一即可。默认 5（E24，"
+                            "值最密）；想要更常见更便宜的系列给 10（E12）"
+                        ),
+                    },
                 },
                 "required": ["job_id", "kind", "candidates", "max_iterations"],
             },
@@ -1310,15 +1344,152 @@ TIMEOUTS = {
 TOOLS.extend(datasheet_models.TOOL_SCHEMAS)
 TOOLS.extend(datasheet_curves.TOOL_SCHEMAS)
 TOOLS.extend(device_models.TOOL_SCHEMAS)
+# ---------------------------------------------------------------------------
+# rftools 计算器 + RF 链路注释 + draw.io（2026-11-05）：三个后端本地工具。
+# rftools 走 mcp_bridge（rftools-mcp 子进程，纯离线）；annotate_rf_chain
+# 内部驱动 build_schematic 把链路图画进第二象限；open_in_drawio 默认被配置
+# 关闭（图内容会发到 diagrams.net）。
+# ---------------------------------------------------------------------------
+TOOLS.append({
+    "type": "function",
+    "function": {
+        "name": "list_rf_calculators",
+        "description": (
+            "列出 rftools 离线计算器（197 个，纯本地计算不出网）。可按类别"
+            "过滤：rf, pcb, power, signal, antenna, general, motor, protocol, "
+            "emc, thermal, sensor, unit-conversion, audio。返回 slug 列表，"
+            "用 rf_quick_calc 执行。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "category": {"type": "string",
+                             "description": "类别过滤，省略则返回全部（很长，"
+                                            "按需过滤）"},
+            },
+        },
+    },
+})
+TOOLS.append({
+    "type": "function",
+    "function": {
+        "name": "rf_quick_calc",
+        "description": (
+            "运行 rftools 离线计算器。**传输线综合/分析（微带/带状/同轴/CPW）"
+            "优先用本地 rfcalc 系列工具**，本工具用于其余估算：rf-link-budget、"
+            "eirp-calculator、radar-range-equation、intermodulation-distortion、"
+            "phase-noise-to-jitter、noise-figure-cascade、shielding-"
+            "effectiveness、buck/boost-converter、ldo-thermal 等。先不确定"
+            "输入名时用 rf_calc_info 查参数 schema。inputs 全是数值。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "slug": {"type": "string",
+                         "description": "计算器名（list_rf_calculators 返回的 "
+                                        "slug，如 microstrip-impedance）"},
+                "inputs": {"type": "object",
+                           "description": "{输入名: 数值} 字典，如 "
+                                          '{"freq": 2.4e9, "eirp": 30}',
+                           "additionalProperties": {"type": "number"}},
+            },
+            "required": ["slug", "inputs"],
+        },
+    },
+})
+TOOLS.append({
+    "type": "function",
+    "function": {
+        "name": "rf_calc_info",
+        "description": (
+            "查询某个 rftools 计算器需要哪些输入名与输出项（先查再算，"
+            "避免 rf_quick_calc 盲试输入名）。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "slug": {"type": "string", "description": "计算器 slug"},
+            },
+            "required": ["slug"],
+        },
+    },
+})
+TOOLS.append({
+    "type": "function",
+    "function": {
+        "name": "annotate_rf_chain",
+        "description": (
+            "把 RF 链路图（逐级增益/噪声系数）画进当前 ADS 原理图的**第二"
+            "象限**（x<0, y>0，四象限模板上左注释区，R-36 口径）。每级一个 "
+            "NOTE 注释件（名称 + G/NF + Friis 级联累计值），信号从左往右流向"
+            "原点，主电路不受影响（注释件无引脚、不进网表）。内部直接调 "
+            "build_schematic 追加写入，复用其备份/复核门禁。blocks 按信号"
+            "顺序给 1~12 级。算级联指标也可以先调 rf_quick_calc("
+            "noise-figure-cascade) 交叉验证。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "blocks": {
+                    "type": "array",
+                    "description": "按信号顺序的级清单，每级 "
+                                   '{"name": "LNA", "gain_db": 15, "nf_db": 0.8}',
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string",
+                                     "description": "级名称（≤24 字符）"},
+                            "gain_db": {"type": "number",
+                                        "description": "本级增益 dB"},
+                            "nf_db": {"type": "number",
+                                      "description": "本级噪声系数 dB"},
+                        },
+                        "required": ["name", "gain_db", "nf_db"],
+                    },
+                },
+                "library": {"type": "string",
+                            "description": "目标原理图所在的库"},
+                "cell": {"type": "string",
+                         "description": "目标设计（cell）名，追加到其原理图"},
+            },
+            "required": ["blocks", "library", "cell"],
+        },
+    },
+})
+TOOLS.append({
+    "type": "function",
+    "function": {
+        "name": "open_in_drawio",
+        "description": (
+            "在默认浏览器里用 draw.io（app.diagrams.net）打开一张图（传 "
+            "mxGraphModel XML / Mermaid / CSV 文本）。**默认关闭**：图内容会"
+            "随 URL 发送到 diagrams.net 云端，需用户在 config.ini 的 [agent] "
+            "段设 allow_drawio_cloud = true 才可用；返回体错误信息里会带上"
+            "开启方法，请如实转告用户，不要绕过。仅适合非机密的示意/分享图。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "content": {"type": "string",
+                            "description": "图内容：mxGraphModel XML 或 "
+                                           "Mermaid 源码或 CSV"},
+                "dark": {"type": "boolean", "description": "深色模式，默认否"},
+            },
+            "required": ["content"],
+        },
+    },
+})
 LOCAL_TOOLS = {"publish_design_result", "run_design_optimization",
                "validate_device_model"} \
     | set(datasheet_models.HANDLERS) | set(datasheet_curves.HANDLERS) \
-    | set(device_models.HANDLERS)
+    | set(device_models.HANDLERS) \
+    | {"list_rf_calculators", "rf_quick_calc", "rf_calc_info",
+       "annotate_rf_chain", "open_in_drawio"}
 
 # 独立计算工具（2026-10-30）：NumPy/SciPy 优化、拟合、大规模搜索/数据处理
 # 在后端的计算子进程里执行，绝不进入 ADS GUI 主线程（run_python 是主线程
 # 同步 exec，真实日志里 2976 次 minimize / 78.6 秒的脚本就是这么卡死界面的，
-# 见 docs/ADS未响应审查与优化方案_2026-10-30.md）。run_compute 由
+# 长计算与阻塞边界见 README.md）。run_compute 由
 # agent._run_compute_tool 经 compute_manager 驱动，不派发到 ADS 端，
 # 因此归入 LOCAL_TOOLS。
 TOOLS.append({
@@ -1329,9 +1500,14 @@ TOOLS.append({
             "在独立计算子进程中运行纯数值 Python 代码（NumPy/SciPy 优化、"
             "最小化、拟合、大规模搜索/排序、纯文件数据处理）。代码运行在"
             "独立进程里，不能访问 ADS 设计/工作区/GUI 对象；通过 inputs 显式"
-            "传入数据，把最终结果赋给变量 result（或调用 emit_result(obj)）。"
-            "任何预计超过几秒钟的计算必须用本工具而不是 run_python——"
-            "run_python 在 ADS 主线程同步执行，长计算会把整个界面卡死。"
+            "传入数据，把最终结果赋给变量 result（或调用 emit_result(obj)）；"
+            "长任务应分批运行，每批调用 emit_result 保存当前可用结果，并用 "
+            "progress 报进度；在循环和优化器 callback 中检查 should_stop(reserve_s=5)，"
+            "为收尾留足时间，或用 time_remaining() 分配剩余时间。预算不足时停止"
+            "并提交部分结果；中途超时或崩溃也可恢复最近一次 emit_result。"
+            "任何预计超过几秒钟的"
+            "计算必须用本工具而不是 run_python——run_python 在 ADS 主线程"
+            "同步执行，长计算会把整个界面卡死。"
         ),
         "parameters": {
             "type": "object",
@@ -1345,7 +1521,8 @@ TOOLS.append({
                     "type": "object",
                     "description": "显式输入数据（JSON 值字典），代码里用"
                                    " inputs[\"名字\"] 读取。run_python 的常驻变量"
-                                   "不会带进计算进程，需要的数据必须显式放进这里",
+                                   "不会带进计算进程。代码读取的必填键必须在此传值；"
+                                   "只在代码中写 inputs[\"键\"] 不会自动传入数据",
                 },
                 "timeout_s": {
                     "type": "number",
@@ -1367,7 +1544,7 @@ TIMEOUTS["run_compute"] = 1800
 # addon/ads_agent/dds_runner.py），后端只拼 DisplaySpec、收结果 JSON，不进
 # toolserver、不压 ADS 主线程；由 agent._build_data_display 驱动，所以同
 # run_compute 一样归入 LOCAL_TOOLS。
-# 契约：docs/数据展示窗口生成_接口契约_2026-11-05.md §1 / §2 / §12。
+# 契约：docs/specs/数据展示窗口生成接口契约.md §1 / §2 / §12。
 TOOLS.append({
     "type": "function",
     "function": {
@@ -1735,3 +1912,1314 @@ def cancel_ads_jobs(cfg: dict, job_ids: list) -> dict:
         log.warning("取消 ADS 作业失败（尽力而为）: %s: %s", type(e).__name__, e)
         return {"cancelled": [], "running": [], "unknown": [],
                 "error": f"{type(e).__name__}: {e}"}
+
+
+# ---------------------------------------------------------------------------
+# 设计优化回路（run_optimization，2026-11-11 契约 §1.5/§2/§3）----------------
+# 以下全部为纯追加：TOOLS 条目、LOCAL_TOOLS/TIMEOUTS 注册、本地 handler。
+# 说明：文件中部的 _SIMULATION_RULE_BINDINGS 绑定循环早已跑完，所以结论纪律
+# 规则（SIMULATION_CALL_RULES["optimization"]）在这里直接拼进 description，
+# 产出与绑定循环等价；call() 对 LOCAL_TOOLS 成员一律 raise 且属既有行不可动，
+# handler 以公开函数形式提供，第二波 lead 在 agent._run_local_tool 里加一个
+# 分支调用即完成接线（契约把 handler 的文件归属定为 tools.py）。
+# ---------------------------------------------------------------------------
+
+#: 等待工作线程期间同步轮次取消的间隔（秒）。
+_OPT_POLL_INTERVAL_S = 0.1
+#: 回给模型的 points 尾部条数（完整历史在作业落盘里，不进模型上下文）。
+_OPT_POINTS_TAIL = 5
+#: 单作业墙钟硬上限（秒）。契约 §1.5：budget.wall_clock_s 上限 14400。
+_OPT_WALL_CLOCK_MAX_S = 14400
+#: constraints 允许的比较算子（契约 §1.5：v1 仅作可行域过滤）。
+_OPT_CONSTRAINT_OPS = (">=", "<=", ">", "<", "==")
+#: objectives / constraints 条目允许的指标类型（镜像 design_metrics.KINDS；
+#: tests 对拍防漂移）。kind 提示键只接受这些值。
+_OPT_METRIC_KINDS = ("min_in_band", "max_in_band", "mean_in_band",
+                     "flatness_in_band", "bandwidth_above", "value_at")
+#: band 提示键在 {start, stop, unit} 写法下允许的子键。
+_OPT_BAND_KEYS_UNIT_FORM = ("start", "stop", "unit")
+#: band 提示键在 {start_hz, stop_hz} 写法下允许的子键。
+_OPT_BAND_KEYS_HZ_FORM = ("start_hz", "stop_hz")
+
+
+def _OPT_METRIC_ITEM_PROPERTIES(base: dict) -> dict:
+    """objectives / constraints 条目的 JSON Schema 属性（expr + 基础字段 + 提示键）。
+
+    提示键清单与 optimization_job.METRIC_HINT_KEYS（= opt_orchestrator.
+    _METRIC_HINT_KEYS）一致：handler 按那份清单校验并透传，这里只是把它
+    声明给模型；tests/test_opt_tool_schema.py 对拍防漂移。
+    """
+    props: dict = {
+        "expr": {
+            "type": "string",
+            "description": "数据集表达式（与 read_traces 同一语法）",
+        },
+    }
+    props.update(base)
+    props.update({
+        "kind": {
+            "type": "string",
+            "enum": list(_OPT_METRIC_KINDS),
+            "description": (
+                "指标口径。不给 kind 时：给了 at/at_hz → value_at；给了 band → "
+                "按方向取带内最坏值（maximize→min_in_band，minimize→"
+                "max_in_band）；都没有 → mean_in_band + 全扫频范围"
+            ),
+        },
+        "band": {
+            "type": ["object", "null"],
+            "description": (
+                '带内指标的频段：{"start": 2.3, "stop": 2.5, "unit": "GHz"} 或 '
+                '{"start_hz": 2.3e9, "stop_hz": 2.5e9}（两种写法不要混用；'
+                "start < stop 且均为正）。提交时统一规范成 Hz 存入冻结 spec。"
+                "min_in_band/max_in_band/mean_in_band/flatness_in_band/"
+                "bandwidth_above 不给 band 时按全扫频范围算"
+            ),
+        },
+        "at": {
+            "type": "number",
+            "description": "value_at 的目标频点数值，须配 at_unit（如 at=2.4, at_unit=\"GHz\"）",
+        },
+        "at_hz": {
+            "type": "number",
+            "description": "value_at 的目标频点（Hz）；给了它就不必再给 at/at_unit",
+        },
+        "at_unit": {
+            "type": "string",
+            "description": 'at 的频率单位：Hz / kHz / MHz / GHz / THz',
+        },
+        "target": {
+            "type": "number",
+            "description": "（可选）随指标定义记录的目标值，不参与分数；约束请用 op/value",
+        },
+        "unit": {
+            "type": "string",
+            "description": (
+                "（可选）指标单位，须与曲线纵轴单位同类可比；bandwidth_above 的"
+                "取值单位固定为 Hz"
+            ),
+        },
+        "comparator": {
+            "type": "string",
+            "description": "（可选）随指标定义记录的比较符，不参与分数与可行域判定",
+        },
+        "threshold": {
+            "type": "number",
+            "description": "bandwidth_above 的纵轴门限：统计 y>=threshold 的最宽连续带宽（Hz）",
+        },
+    })
+    return props
+
+TOOLS.append({
+    "type": "function",
+    "function": {
+        "name": "run_optimization",
+        "description": (
+            "提交结构化设计优化作业：在指定 design 上按参数空间自主迭代"
+            "「改参→仿真→评估」，每个点带 provenance 记录，结论只引用新鲜仿真。"
+            "你（模型）只负责定义 parameter_space / objectives / constraints / 预算，"
+            "并在结果返回后解读；不得再用 set_design_variables+run_simulation 手工"
+            "循环做 3 个点以上的扫参/寻优（那是本工具的职责）。"
+            "\n调用前必须先 get_workspace_info 拿到真实的 workspace/library/cell，"
+            "不得编造设计引用；parameter_space 只放真正要扫的连续变量（VAR 名），"
+            "带单位的写 unit 字段，数值一律给纯数字。"
+            "\n带内指标（增益、驻波、平坦度等）必须在 objectives/constraints 条目里"
+            "给 band（如 {\"start\": 2.3, \"stop\": 2.5, \"unit\": \"GHz\"}）：不给 band 的"
+            "频段类指标按**全扫频范围**算，带内最优会被带外响应淹没。"
+            "\n" + SIMULATION_CALL_RULES["optimization"]
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "workspace": {
+                    "type": "string",
+                    "description": "工作区（get_workspace_info 返回的当前工作区）",
+                },
+                "library": {"type": "string", "description": "设计所在库（可写库）"},
+                "cell": {"type": "string", "description": "要优化的 cell 名"},
+                "view": {"type": "string", "description": "默认 schematic"},
+                "parameter_space": {
+                    "type": "object",
+                    "description": (
+                        '{VAR名: {min, max, unit?, log?, step?}}，如 '
+                        '{"Rbias": {"min": 50, "max": 500, "unit": "Ohm"}}；'
+                        "log=true 的维按 log10 空间扫（min/max 必须为正数，"
+                        "不允许再给 step）"
+                    ),
+                    "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                            "min": {"type": "number"},
+                            "max": {"type": "number"},
+                            "unit": {
+                                "type": ["string", "null"],
+                                "description": 'ADS 单位表达式（如 "Ohm"/"pF"），不带单位给 null',
+                            },
+                            "log": {
+                                "type": "boolean",
+                                "description": "按 log10 空间扫描（默认 false）",
+                            },
+                            "step": {
+                                "type": "number",
+                                "description": "sweep 步长（正数）；log 维不允许给",
+                            },
+                        },
+                        "required": ["min", "max"],
+                    },
+                },
+                "objectives": {
+                    "type": "array",
+                    "description": (
+                        '优化目标，如 [{"expr": "dB(S(2,1))", '
+                        '"direction": "maximize", "weight": 1.0, '
+                        '"band": {"start": 2.3, "stop": 2.5, "unit": "GHz"}}]；'
+                        "除 expr/direction/weight 外只接受 kind/band/at/at_hz/"
+                        "at_unit/target/unit/comparator/threshold 这些提示键"
+                    ),
+                    "items": {
+                        "type": "object",
+                        "properties": _OPT_METRIC_ITEM_PROPERTIES(
+                            {
+                                "direction": {
+                                    "type": "string",
+                                    "enum": ["minimize", "maximize"],
+                                },
+                                "weight": {"type": "number", "description": "权重，默认 1.0"},
+                            }),
+                        "required": ["expr", "direction"],
+                    },
+                },
+                "constraints": {
+                    "type": "array",
+                    "description": (
+                        '可行域约束（v1 只做过滤、不参与目标），如 '
+                        '[{"expr": "NF", "op": "<=", "value": 1.5, '
+                        '"band": {"start": 2.3, "stop": 2.5, "unit": "GHz"}}]；'
+                        "带 band 而不给 kind 时按 op 取带内最坏值（>= 看带内最低点，"
+                        "<= 看带内最高点）；除 expr/op/value 外只接受与 objectives "
+                        "相同的提示键"
+                    ),
+                    "items": {
+                        "type": "object",
+                        "properties": _OPT_METRIC_ITEM_PROPERTIES(
+                            {
+                                "op": {
+                                    "type": "string",
+                                    "description": "允许 >=、<=、>、<、==",
+                                },
+                                "value": {"type": "number"},
+                            }),
+                        "required": ["expr", "op", "value"],
+                    },
+                },
+                "method": {
+                    "type": "string",
+                    "enum": ["sweep", "random", "bayes"],
+                    "description": (
+                        "选点策略：bayes（默认，GP 代理选点）/ "
+                        "sweep（按 step 扫）/ random（随机基线）"
+                    ),
+                },
+                "budget": {
+                    "type": "object",
+                    "description": (
+                        "预算：max_sims 至少 2（要留出基线点+迭代）；"
+                        "wall_clock_s 上限 14400 秒（4 小时）。不给就用配置默认"
+                    ),
+                    "properties": {
+                        "max_sims": {"type": "integer", "minimum": 2},
+                        "wall_clock_s": {
+                            "type": "number", "minimum": 1, "maximum": 14400},
+                    },
+                },
+                "seed": {
+                    "type": "integer",
+                    "description": (
+                        "随机种子（可选，正整数）。不给则每次生成随机种子并记入"
+                        "冻结 spec 的 seed：同样的 seed + 同样的 spec 才可复现，"
+                        "不给 seed 的两次提交轨迹不同"
+                    ),
+                },
+                "snap_standard_values": {
+                    "type": "boolean",
+                    "description": (
+                        "达标后把最优点的电阻/电容/电感类参数吸附到 E 系列常用值"
+                        "并补跑验证仿真（频率、长度等参数不动）。验证仍达标则采用"
+                        "吸附值（工作区即持有可采购值）；E12 不达标自动退 E24 再验"
+                        "一次；仍不达标则把连续最优值回写工作区。验证仿真是预算之外"
+                        "的额外仿真，计入 progress.snap_verify_sims，结果见 snap 块。"
+                        "不给则取配置 [optimization] snap_standard_values（默认 false，"
+                        "不做吸附）"
+                    ),
+                },
+                "snap_series": {
+                    "type": "string",
+                    "enum": ["E12", "E24"],
+                    "description": (
+                        "吸附起步系列（默认 E12，对应容差 10%）：按“先 E12，恶化才退"
+                        " E24”的规则，E12 验证不达标时自动退到 E24（容差 5%，值更密）"
+                        "再验一次；给 E24 则只试 E24"
+                    ),
+                },
+            },
+            "required": ["workspace", "library", "cell",
+                         "parameter_space", "objectives"],
+        },
+    },
+})
+LOCAL_TOOLS = LOCAL_TOOLS | {"run_optimization"}
+# 后端侧等待上限（秒）：真预算（max_sims / wall_clock_s）在优化作业内部执行，
+# 这里只是 agent 侧兜底 —— 15000 = 作业墙钟硬上限 14400 + 600 收尾余量，
+# 口径与 TIMEOUTS 既有条目一致（秒）。
+TIMEOUTS["run_optimization"] = 15000
+
+# ---------------------------------------------------------------------------
+# 模式一：拓扑库检索、解析快评、设计搜索与确定性建图计划（2026-11-29 迭代 2）
+# 全部为后端本地工具（不占 ADS 主线程）：解析结果仅用于预筛与解释，最终达标
+# 签核必须走 ADS 仿真。
+# ---------------------------------------------------------------------------
+TOOLS.extend([
+    {
+        "type": "function",
+        "function": {
+            "name": "search_topologies",
+            "description": (
+                "按类别、标签、端口数、元件数上限或关键词检索内置常用射频拓扑库（本地只读，"
+                "毫秒级，不占 ADS 主线程）。返回紧凑摘要与行为卡（直流通路/高频通路/元件数）。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "class": {
+                        "type": "string",
+                        "description": "拓扑类别：section / matching / filter / attenuator / notch / feed / amplifier / interstage",
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "标签过滤列表（全部命中才返回），如 ['lowpass', 'matching']",
+                    },
+                    "ports": {"type": "integer", "description": "端口数（1 或 2）"},
+                    "max_elements": {"type": "integer", "description": "非直通元件数上限"},
+                    "max_series": {"type": "integer", "description": "串联臂元件数上限"},
+                    "query": {"type": "string", "description": "名称/说明关键词（子串匹配）"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_topology",
+            "description": (
+                "获取单个拓扑条目的完整定义（变量范围/单位、闭式初值公式、行为卡、护栏与 "
+                "ADS 建图配方）。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "拓扑条目 ID，如 matching.l_lowpass、filter.lpf_3rd"},
+                },
+                "required": ["id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "evaluate_circuit",
+            "description": (
+                "使用纯 numpy 线性求解器（linsolve）毫秒级快评单个拓扑或自定义线性电路 IR，"
+                "返回带内 S 参数摘要、稳定性判据（K/μ）与确定性指标评估。"
+                "注意：解析结果仅用于预筛与解释（analytic_prescreen_only=true, ads_verified=false），"
+                "不得冒充 ADS 仿真签核结论。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "topology_id": {"type": "string", "description": "拓扑条目 ID（与 circuit 二选一）"},
+                    "values": {"type": "object", "description": "拓扑变量取值字典（按拓扑声明单位）"},
+                    "seed_id": {"type": "string", "description": "可选：使用拓扑内置闭式初值公式 ID"},
+                    "seed_context": {"type": "object", "description": "闭式初值上下文（SI 单位，如 f0, Zs, Zl）"},
+                    "circuit": {"type": "object", "description": "自定义线性电路 IR（ads-agent-circuit-linear 0.1）"},
+                    "band": {
+                        "type": "object",
+                        "description": "评估频段 {start_hz, stop_hz} 或 {start, stop, unit}",
+                    },
+                    "freqs_hz": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "description": "显式频率点列表（Hz，与 band 二选一）",
+                    },
+                    "n_points": {"type": "integer", "description": "频点数（默认 101，范围 5~2001）"},
+                    "metrics": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                        "description": "与 design_metrics 同口径的指标列表（expr/kind/band/comparator/threshold 等）",
+                    },
+                    "source_z0": {"type": "number", "description": "端口 1 参考阻抗（Ω，默认 50）"},
+                    "load_z0": {"type": "number", "description": "端口 2 参考阻抗（Ω，默认 50）"},
+                    "load_s1p": {
+                        "type": ["string", "object"],
+                        "description": "可选：固定负载 Touchstone S1P（路径字符串，或 {file, interp}）。接上后电路转单端口形态（端口 2 替换为负载），metrics 只能引用 S(1,1)；用于带实测天线/器件负载的匹配设计",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_design_search",
+            "description": (
+                "模式一核心工具：按目标频段、指标与约束自动检索拓扑库，对每个候选拓扑执行"
+                "闭式初值 + 批量解析全局寻优 + 局部精修 + ±容差灵敏度核对 + 可选 E12/E24 吸附，"
+                "给出 Top-K 对比表与可达域结论，并将完整候选 IR 落盘返回 search_id。"
+                "解析结果仅用于预筛（ads_verified=false），选定候选后请用 generate_build_plan "
+                "生成建图计划并交 ADS 仿真签核。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "band": {
+                        "type": "object",
+                        "description": "主频段 {start_hz, stop_hz} 或 {start, stop, unit}",
+                    },
+                    "objectives": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                        "description": "优化目标列表：[{expr, direction: minimize|maximize, weight?, kind?, band?}]",
+                    },
+                    "constraints": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                        "description": "约束列表：[{expr, op: >=|<=|>|<|==, value, kind?, band?}]",
+                    },
+                    "topology_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "显式限定待搜索的拓扑 ID 列表（可选）",
+                    },
+                    "classes": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "限定拓扑类别列表，如 ['matching', 'filter']",
+                    },
+                    "tags": {"type": "array", "items": {"type": "string"}},
+                    "ports": {"type": "integer", "description": "端口数（默认 2）"},
+                    "max_elements": {"type": "integer", "description": "元件数上限"},
+                    "source_z0": {"type": "number", "description": "源阻抗（Ω，默认 50）"},
+                    "load_z0": {"type": "number", "description": "负载阻抗（Ω，默认 50）"},
+                    "load_s1p": {
+                        "type": ["string", "object"],
+                        "description": "可选：固定负载 Touchstone S1P（路径字符串，或 {file, interp}）。接上后电路转单端口形态，objectives/constraints 只能引用 S(1,1)；用于带实测天线/器件负载的匹配设计",
+                    },
+                    "n_samples": {"type": "integer", "description": "每个拓扑的初筛采样数（默认 192，范围 16~2000）"},
+                    "refine_rounds": {"type": "integer", "description": "局部缩盒精修轮数（默认 2，范围 0~5）"},
+                    "tolerance_pct": {"type": "number", "description": "容差灵敏度扰动百分比（默认 5.0；0 关闭）"},
+                    "snap_series": {"type": "string", "enum": ["E12", "E24"], "description": "可选 E 系列吸附"},
+                    "allow_combinations": {"type": "boolean", "description": "是否启用多拓扑串联排列组合搜索（如匹配+陷波、滤波+匹配）"},
+                    "max_stages": {"type": "integer", "description": "级联组合最大节数（1~3，默认 2；三节时两节组合保留约 1/4 名额给三元组）"},
+                    "max_combinations": {"type": "integer", "description": "最多评估的组合数（默认 12，上限 48；含两节对与三节三元组）"},
+                    "auto_escalate": {"type": "boolean", "description": "当拓扑库及组合判定 unreachable_in_library 时，自动升级到模式二（探索边界）"},
+                    "ads_verify_top_k": {"type": "integer", "description": "可选：对前 N 名候选追加真实 ADS 网表仿真逐指标复核（无界面、不占 ADS 主线程）。复核通过的候选 ads_verified=true，可当作已签核结论引用；默认 0 关闭"},
+                    "include_learned": {"type": "boolean", "description": "是否把用户习得拓扑库（learned_topologies）纳入检索（默认 true）"},
+                    "top_k": {"type": "integer", "description": "返回的 Top 候选数（默认 5，范围 1~10）"},
+                    "seed": {"type": "integer", "description": "随机种子（可选）"},
+                },
+                "required": ["band", "objectives"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "generate_build_plan",
+            "description": (
+                "把 run_design_search / run_boundary_exploration 的候选（search_id + rank）、"
+                "拓扑条目（topology_id + values）或线性电路 IR 确定性转换为可直接交给 "
+                "build_schematic 的建图计划（instances / connections / variables / S_Param），"
+                "避免手写坐标与引脚出错。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "search_id": {"type": "string", "description": "run_design_search 或 run_boundary_exploration 返回的 search_id（与 topology_id/circuit 三选一）"},
+                    "rank": {"type": "integer", "description": "候选名次（从 1 开始，默认 1，配合 search_id 使用）"},
+                    "topology_id": {"type": "string", "description": "拓扑条目 ID"},
+                    "values": {"type": "object", "description": "拓扑变量取值字典"},
+                    "circuit": {"type": "object", "description": "线性电路 IR 字典"},
+                    "parameterize_vars": {"type": "boolean", "description": "是否生成 VAR 参数化块（默认 true，便于后续 run_optimization）"},
+                    "sim_band": {"type": "object", "description": "可选：自动附加 S_Param 控制器频段 {start_hz, stop_hz}"},
+                    "n_points": {"type": "integer", "description": "S_Param 扫频点数（默认 201）"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "explain_rf_effects",
+            "description": (
+                "查询射频基本元件与支路物理效应理论卡（12 种串联/并联 R/L/C/LC/LR/馈电扼流配置）："
+                "直流通路、低频/高频效应、相位超前/滞后特性，以及会导致信号短路分流或阻断进入后级的风险。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "可选：元件/拓扑关键词（中英文均可，如 'shunt_L'、'大电感'、'相位'；留空返回全部 12 张卡）"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "check_circuit_invariants",
+            "description": (
+                "对线性电路 IR 或拓扑执行 7 项射频信号通路物理护栏检查：信号连通性、带内并联高阻"
+                "（防分流短路）、带内串联低阻（防大电感/小电容阻断信号）、直流通路连续性、"
+                "馈电谐振低于频带、器件自谐振 SRF 提醒、有源稳定因子 K/μ。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "circuit": {"type": "object", "description": "线性电路 IR 字典（与 topology_id 二选一）"},
+                    "topology_id": {"type": "string", "description": "拓扑条目 ID"},
+                    "values": {"type": "object", "description": "拓扑变量取值字典"},
+                    "band": {"type": "object", "description": "工作频段 {start_hz, stop_hz} 或 {start, stop, unit}"},
+                    "z0": {"type": "number", "description": "参考阻抗（Ω，默认 50）"},
+                    "require_dc_path": {"type": "boolean", "description": "是否强制要求直流通路连续（默认 false）"},
+                    "check_srf": {"type": "boolean", "description": "是否检查实用贴片 SRF 经验上限（默认 true）"},
+                    "active_stability": {"type": "boolean", "description": "是否检查全带无条件稳定 K>1 且 μ>1（默认 false）"},
+                },
+                "required": ["band"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_boundary_exploration",
+            "description": (
+                "模式二（探索边界）核心工具：当常用拓扑库及其排列组合无法达标、或用户开启探索边界模式时，"
+                "按文法在信号链（或可选 S2P 器件骨架）上生成 2~8 元件陌生拓扑，先用物理信号通路护栏"
+                "过滤掉会阻断或短路信号的结构，再批量解析寻优与容差灵敏度核对，输出按元件数统计的"
+                "可达域包络（envelope_by_n_elements）与 Top-K 候选（落盘 search_id=expl_*，可直转 generate_build_plan）。"
+                "解析结果仅用于预筛（ads_verified=false），最终达标以 ADS 仿真签核为准。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "band": {"type": "object", "description": "主频段 {start_hz, stop_hz} 或 {start, stop, unit}"},
+                    "objectives": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                        "description": "优化目标列表：[{expr, direction: minimize|maximize, weight?, kind?, band?}]",
+                    },
+                    "constraints": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                        "description": "约束列表：[{expr, op: >=|<=|>|<|==, value, kind?, band?}]",
+                    },
+                    "min_elements": {"type": "integer", "description": "最小元件数（默认 2）"},
+                    "max_elements": {"type": "integer", "description": "最大元件数（默认 5，硬上限 8）"},
+                    "max_structures": {"type": "integer", "description": "最多探索的拓扑结构数（默认 36，上限 500）"},
+                    "n_samples": {"type": "integer", "description": "每种结构的初筛采样数（默认 96）"},
+                    "refine_rounds": {"type": "integer", "description": "局部精修轮数（默认 2）"},
+                    "tolerance_pct": {"type": "number", "description": "±容差灵敏度扰动百分比（默认 5.0）"},
+                    "allow_lossy": {"type": "boolean", "description": "是否允许引入损耗电阻节（默认 false）"},
+                    "require_dc_path": {"type": "boolean", "description": "是否强制要求直流通路连续（默认 false）"},
+                    "skeleton_s2p": {"type": "string", "description": "可选：嵌入信号链中的 S2P 器件文件路径"},
+                    "source_z0": {"type": "number", "description": "源阻抗（Ω，默认 50）"},
+                    "load_z0": {"type": "number", "description": "负载阻抗（Ω，默认 50）"},
+                    "snap_series": {"type": "string", "enum": ["E12", "E24"], "description": "可选 E 系列吸附"},
+                    "top_k": {"type": "integer", "description": "返回 Top 候选数（默认 5）"},
+                    "ads_verify_top_k": {"type": "integer", "description": "可选：对前 N 名候选追加真实 ADS 网表仿真逐指标复核（无界面、不占 ADS 主线程）。复核通过的候选 ads_verified=true；默认 0 关闭"},
+                    "seed": {"type": "integer", "description": "随机种子（可选）"},
+                },
+                "required": ["band", "objectives"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_learned_topology",
+            "description": (
+                "将模式二探索得到（并经复核）的新结构沉淀到用户数据目录的习得拓扑库"
+                "（data_root/learned_topologies/，status=draft，自动生成行为卡与建图配方），"
+                "供后续模式一直接检索复用。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "search_id": {"type": "string", "description": "探索作业 search_id（expl_* 或 srch_*，与 circuit 二选一）"},
+                    "rank": {"type": "integer", "description": "候选名次（从 1 开始，默认 1）"},
+                    "circuit": {"type": "object", "description": "自定义线性电路 IR（与 search_id 二选一）"},
+                    "id": {"type": "string", "description": "新拓扑 ID（如 learned.custom_notch_match）"},
+                    "name": {"type": "string", "description": "中文名称"},
+                    "class": {"type": "string", "description": "类别：matching / filter / notch / section / attenuator / feed / interstage"},
+                    "summary": {"type": "string", "description": "简要说明"},
+                    "tags": {"type": "array", "items": {"type": "string"}},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "rf_physical_limits",
+            "description": (
+                "查询射频物理极限的闭式计算（本地只读，毫秒级）：Bode-Fano 匹配极限"
+                "（给定负载 R+C/R+L 四种形态与频带，理论上最好能做到多小的带内反射，"
+                "及给定允许反射时的最大相对带宽）、巴特沃斯/切比雪夫滤波器的阶数-衰减"
+                "闭式（含反推最小阶数）、以及由器件 s2p 或 FET 小信号参数计算 MAG/MSG"
+                "增益上限。用于在设计前判断指标是否物理可达、给可达域结论提供理论参照——"
+                "解析预筛结论，最终仍以 ADS 仿真签核。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["bode_fano", "max_fractional_bw", "filter_order",
+                                 "best_filter_order", "max_available_gain"],
+                        "description": "极限类型：bode_fano=给定负载与频带的理论最小反射；"
+                                       "max_fractional_bw=给定允许反射的最大相对带宽；"
+                                       "filter_order=巴特沃斯/切比雪夫衰减闭式；"
+                                       "best_filter_order=反推满足要求的最小阶数；"
+                                       "max_available_gain=器件 MAG/MSG 上限",
+                    },
+                    "load_kind": {"type": "string", "enum": ["parallel_rc", "series_rc", "parallel_rl", "series_rl"],
+                                  "description": "bode_fano/max_fractional_bw 必填：负载形态"},
+                    "r": {"type": "number", "description": "bode_fano/max_fractional_bw 必填：负载电阻（Ω）"},
+                    "c_or_l": {"type": "number", "description": "bode_fano/max_fractional_bw 必填：负载电抗元件值（C 单位 F，L 单位 H）"},
+                    "band": {"type": "object", "description": "bode_fano 必填：频带 {start_hz, stop_hz} 或 {start, stop, unit}"},
+                    "gamma_max": {"type": "number", "description": "max_fractional_bw 必填：允许的带内反射模值（0~1）"},
+                    "f0_hz": {"type": "number", "description": "max_fractional_bw 可选：中心频率（串联 RC / 并联 RL 的 ω² 权形态需要）"},
+                    "response": {"type": "string", "enum": ["butterworth", "chebyshev"],
+                                 "description": "filter_order/best_filter_order 必填：原型类型"},
+                    "order": {"type": "integer", "description": "filter_order 必填：滤波器阶数"},
+                    "omega_ratio": {"type": "number", "description": "filter_order/best_filter_order 必填：阻带边沿与截止频率之比（>1）"},
+                    "attenuation_db": {"type": "number", "description": "best_filter_order 必填：要求的阻带衰减（dB 正数）"},
+                    "ripple_db": {"type": "number", "description": "chebyshev 通带纹波（dB，默认 0.1）"},
+                    "s2p_file": {"type": "string", "description": "max_available_gain 二选一：器件 s2p 文件路径"},
+                    "freqs_hz": {"type": "array", "items": {"type": "number"},
+                                 "description": "max_available_gain 的频点列表（Hz）"},
+                    "fet_params": {"type": "object",
+                                   "description": "max_available_gain 二选一：FET3 小信号参数 {gm,gds,cgs,cgd,cds,tau}（SI 单位）"},
+                },
+                "required": ["kind"],
+            },
+        },
+    },
+])
+LOCAL_TOOLS = LOCAL_TOOLS | {
+    "search_topologies", "get_topology", "evaluate_circuit",
+    "run_design_search", "generate_build_plan",
+    "explain_rf_effects", "check_circuit_invariants",
+    "run_boundary_exploration", "save_learned_topology",
+    "rf_physical_limits",
+}
+TIMEOUTS["search_topologies"] = 30
+TIMEOUTS["get_topology"] = 30
+TIMEOUTS["evaluate_circuit"] = 60
+TIMEOUTS["run_design_search"] = 300
+TIMEOUTS["generate_build_plan"] = 30
+TIMEOUTS["explain_rf_effects"] = 30
+TIMEOUTS["check_circuit_invariants"] = 60
+TIMEOUTS["rf_physical_limits"] = 30
+
+
+def rf_physical_limits_handler(args: dict) -> dict:
+    """rf_physical_limits 本地入口：分发到 backend/rf_limits.py 的各 handler。
+
+    kind 决定参数集；参数缺失/非法时返回带原因的中文 error，不抛异常。
+    """
+    import rf_limits as rl
+
+    if not isinstance(args, dict):
+        return {"error": "rf_physical_limits 参数必须是 JSON 对象"}
+    kind = str(args.get("kind") or "").strip()
+    handlers = {
+        "bode_fano": rl.bode_fano_limit_handler,
+        "max_fractional_bw": rl.max_fractional_bw_handler,
+        "filter_order": rl.filter_attenuation_handler,
+        "best_filter_order": rl.best_order_handler,
+        "max_available_gain": rl.max_available_gain_handler,
+    }
+    fn = handlers.get(kind)
+    if fn is None:
+        return {"error": f"未知 kind {kind!r}；可用：{', '.join(sorted(handlers))}"}
+    return fn(args)
+TIMEOUTS["run_boundary_exploration"] = 600
+TIMEOUTS["save_learned_topology"] = 30
+
+
+def generate_build_plan_handler(args: dict) -> dict:
+    """generate_build_plan 本地入口：search_id+rank / topology_id+values / circuit → build_schematic 计划。"""
+    import design_search
+    import ir_to_ads
+
+    if not isinstance(args, dict):
+        return {"error": "generate_build_plan 参数必须是 JSON 对象"}
+
+    param_vars = bool(args.get("parameterize_vars", True))
+    sim_band = args.get("sim_band")
+    n_points = int(args.get("n_points") or 201)
+
+    try:
+        search_id = str(args.get("search_id") or "").strip()
+        if search_id:
+            rank = int(args.get("rank") or 1)
+            cand = design_search.get_search_candidate(search_id, rank=rank)
+            if not cand:
+                return {"error": f"找不到 search_id={search_id!r} 第 {rank} 名候选"}
+            ir = cand.get("ir")
+            if not isinstance(ir, dict):
+                return {"error": f"候选记录缺少有效电路 IR（search_id={search_id!r}, rank={rank}）"}
+            if sim_band is None:
+                rec = design_search.load_search_result(search_id) or {}
+                sim_band = (rec.get("spec") or {}).get("band")
+            plan = ir_to_ads.ir_to_build_plan(
+                ir, parameterize_vars=param_vars, sim_band=sim_band,
+                n_points=n_points, ads_build=cand.get("ads_build"))
+            return {
+                "ok": True,
+                "source": {"search_id": search_id, "rank": rank,
+                           "topology_id": cand.get("topology_id")},
+                "plan": plan,
+            }
+
+        topology_id = str(args.get("topology_id") or "").strip()
+        if topology_id:
+            plan = ir_to_ads.topology_to_build_plan(
+                topology_id, values=args.get("values"),
+                parameterize_vars=param_vars, sim_band=sim_band,
+                n_points=n_points)
+            return {"ok": True, "source": {"topology_id": topology_id}, "plan": plan}
+
+        circuit = args.get("circuit")
+        if isinstance(circuit, dict):
+            plan = ir_to_ads.ir_to_build_plan(
+                circuit, parameterize_vars=param_vars, sim_band=sim_band,
+                n_points=n_points)
+            return {"ok": True, "source": {"circuit": circuit.get("name") or "custom"}, "plan": plan}
+
+        return {"error": "请提供 search_id、topology_id 或 circuit 三者之一"}
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"生成建图计划失败：{type(exc).__name__}: {exc}"}
+
+
+def _new_optimization_job(spec: dict):
+    """构造 OptimizationJob（backend/optimization_job.py，Agent A 提供）。
+
+    延迟 import：模块缺失/未就绪时由调用方给出可操作的中文错误，而不是把
+    ImportError 直接抛给模型。冻结时机对齐 A 的标准模式（见 opt_orchestrator
+    的作业入口：freeze_spec → OptimizationJob(frozen)）——契约 §2 要求 spec
+    提交即冻结（sha256 + frozen_at 写进 spec，事后任何改动都能被 verify_spec
+    发现），所以构造前先冻结。构造签名若再有出入，只需对齐这一处。
+    """
+    import optimization_job
+    return optimization_job.OptimizationJob(optimization_job.freeze_spec(spec))
+
+
+def _opt_normalize_band(label: str, band) -> tuple[dict | None, str | None]:
+    """band 提示键 → 规范化的 {start_hz, stop_hz}；返回 (band 或 None, 错误文案)。
+
+    两种写法：{start, stop, unit}（unit 必填，否则数值会被默认当成 Hz——
+    "2.3~2.5 Hz" 几乎一定是漏写了单位）与 {start_hz, stop_hz}。先校验形状、
+    均为正、start < stop，再交给 design_job.normalize_band 做换算（单位别名
+    与倍率只有它一份实现）。不规范成 start_hz/stop_hz 的话，下游
+    design_metrics.evaluate 不认，带内指标会整体判 unknown。
+    """
+    import math
+
+    import design_job
+
+    if band is None:
+        return None, None
+    if not isinstance(band, dict):
+        return None, (f"{label} 必须是对象 {{start, stop, unit}} 或 "
+                      f"{{start_hz, stop_hz}}（收到 {band!r}）")
+    keys = set(band)
+    unit_form = keys & set(_OPT_BAND_KEYS_UNIT_FORM)
+    hz_form = keys & set(_OPT_BAND_KEYS_HZ_FORM)
+    unknown = sorted(keys - set(_OPT_BAND_KEYS_UNIT_FORM)
+                     - set(_OPT_BAND_KEYS_HZ_FORM))
+    if unknown:
+        return None, (f"{label} 含不认识的键 {unknown}（只接受 {{start, stop, unit}} "
+                      f"或 {{start_hz, stop_hz}}）")
+    if unit_form and hz_form:
+        return None, (f"{label} 不能混用两种写法：{{start, stop, unit}} 与 "
+                      f"{{start_hz, stop_hz}} 只能选一种")
+    for key in ("unit", "start", "stop", "start_hz", "stop_hz"):
+        if key not in keys or key == "unit":
+            continue
+        value = band[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(float(value)):
+            return None, f"{label}.{key} 必须是有限数值（收到 {value!r}）"
+    if hz_form:
+        if keys != {"start_hz", "stop_hz"}:
+            return None, f"{label} 用 {{start_hz, stop_hz}} 时两个键都要给"
+        start, stop = float(band["start_hz"]), float(band["stop_hz"])
+    else:
+        if not {"start", "stop"} <= keys:
+            return None, f"{label} 用 {{start, stop, unit}} 时 start/stop 都要给"
+        unit = band.get("unit")
+        if not isinstance(unit, str) or not design_job.canonical_freq_unit(unit):
+            return None, (f"{label} 用 {{start, stop}} 时必须给频率单位 unit"
+                          f"（Hz/kHz/MHz/GHz/THz，如 \"GHz\"；收到 {unit!r}）"
+                          "—— 不给单位数值会按 Hz 解释")
+        start, stop = float(band["start"]), float(band["stop"])
+    if not (start > 0 and stop > 0):
+        return None, f"{label} 的起止频率必须均为正数（收到 {start:g} ~ {stop:g}）"
+    if not start < stop:
+        return None, f"{label} 要求 start < stop（收到 {start:g} ~ {stop:g}）"
+    normalized = design_job.normalize_band(band)
+    if not normalized or normalized.get("start_hz") is None \
+            or normalized.get("stop_hz") is None:
+        return None, f"{label} 无法换算成 Hz（收到 {band!r}）"
+    return {"start_hz": float(normalized["start_hz"]),
+            "stop_hz": float(normalized["stop_hz"])}, None
+
+
+def _opt_metric_hints(label: str, item: dict, base_keys: set,
+                      direction=None) -> tuple[dict, str | None]:
+    """条目里的指标提示键 → 写进冻结 spec 的提示键字典；返回 (hints, 错误文案)。
+
+    base_keys 是该条目角色的基础字段（目标 expr/direction/weight，约束
+    expr/op/value）。只认 base_keys + _OPT_METRIC_KINDS 对应的 kind 词表 +
+    optimization_job.METRIC_HINT_KEYS（= opt_orchestrator._METRIC_HINT_KEYS，
+    编排器实际消费的清单）；出现清单外的键直接报错并列出允许的键 ——
+    以前按白名单重建条目、其余静默丢弃，band/kind 就是这样丢的，验收作业
+    实际优化的是全扫频均值（2026-11-29 地基修复 A1）。值为 None 的提示键
+    按未给处理。
+    """
+    import math
+
+    import design_job
+    from optimization_job import METRIC_HINT_KEYS
+
+    hints: dict = {}
+    base = set(base_keys)
+    unknown = sorted(set(item) - base - set(METRIC_HINT_KEYS))
+    if unknown:
+        return {}, (f"{label} 含不认识的键 {unknown}（允许的键："
+                    f"{sorted(base | set(METRIC_HINT_KEYS))}）")
+
+    def _number(key: str) -> float | None:
+        value = item.get(key)
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(float(value)):
+            raise ValueError(f"{label}.{key} 必须是有限数值（收到 {value!r}）")
+        return float(value)
+
+    def _text(key: str) -> str | None:
+        value = item.get(key)
+        if value is None:
+            return None
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{label}.{key} 必须是非空字符串（收到 {value!r}）")
+        return value.strip()
+
+    try:
+        kind = _text("kind")
+        if kind is not None and kind not in _OPT_METRIC_KINDS:
+            raise ValueError(f"{label}.kind 只接受 {'、'.join(_OPT_METRIC_KINDS)}"
+                             f"（收到 {kind!r}）")
+        band, error = _opt_normalize_band(f"{label}.band", item.get("band"))
+        if error is not None:
+            return {}, error
+        band_unit = ""
+        if isinstance(item.get("band"), dict):
+            band_unit = str(item["band"].get("unit") or "").strip()
+        at = _number("at")
+        at_hz = _number("at_hz")
+        if at_hz is not None and at_hz <= 0:
+            raise ValueError(f"{label}.at_hz 必须是正数（收到 {at_hz!r}）")
+        at_unit = _text("at_unit")
+        if at_unit is not None and not design_job.canonical_freq_unit(at_unit):
+            raise ValueError(f"{label}.at_unit 只接受频率单位 Hz/kHz/MHz/GHz/THz"
+                             f"（收到 {at_unit!r}）")
+        if at is not None and at_unit is None:
+            if not band_unit:
+                raise ValueError(f"{label} 的 at 需要配 at_unit（如 \"GHz\"），"
+                                 "或改用 at_hz 直接给 Hz")
+            at_unit = band_unit          # 与 band 同一单位，省得重复写
+        target = _number("target")
+        threshold = _number("threshold")
+        unit = _text("unit")
+        comparator = _text("comparator")
+    except ValueError as exc:
+        return {}, str(exc)
+
+    # 生效口径与编排器 _metric_spec 的默认规则一致，用来做必填项交叉校验。
+    effective = kind
+    if effective is None:
+        if at is not None or at_hz is not None:
+            effective = "value_at"
+        elif band is not None:
+            effective = "min_in_band" if direction == "maximize" else "max_in_band"
+        else:
+            effective = "mean_in_band"
+    if effective == "value_at" and at_hz is None and at is None:
+        return {}, (f"{label} 的 value_at 指标需要 at_hz，或 at + at_unit"
+                    "（如 at=2.4, at_unit=\"GHz\"）—— 缺了只能得到 unknown")
+    if effective == "bandwidth_above" and threshold is None:
+        return {}, f"{label} 的 bandwidth_above 指标需要 threshold（纵轴门限）"
+
+    for key, value in (("kind", kind), ("band", band), ("at", at), ("at_hz", at_hz),
+                       ("at_unit", at_unit), ("target", target), ("unit", unit),
+                       ("comparator", comparator), ("threshold", threshold)):
+        if value is not None:
+            hints[key] = value
+    return hints, None
+
+
+def _validate_run_optimization_args(args, opt_cfg: dict):
+    """校验并规范化 run_optimization 参数。
+
+    返回 (spec, None) 或 (None, 错误文案)。纯本地检查，绝不在这里发起任何
+    ADS 调用 —— 不合格的提交应当一句中文说清怎么改，绝不白开作业。
+    """
+    if not isinstance(args, dict):
+        return None, "run_optimization 的参数必须是一个对象（JSON object）"
+
+    from optimization_job import SNAP_SERIES, new_seed, objective_weight
+
+    def _need_str(key: str):
+        value = args.get(key)
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
+    # 设计引用：同既有写工具的口径 —— 缺了就指路 get_workspace_info，不猜。
+    workspace = _need_str("workspace")
+    if not workspace:
+        return None, ("必须给出 workspace：先调 get_workspace_info 拿到当前"
+                      "工作区，把它的路径/名称原样传进来，不要凭记忆编造")
+    library = _need_str("library")
+    if not library:
+        return None, ("必须给出 library：设计所在的（可写）库名；可用 "
+                      "get_workspace_info 或 list_designs 确认")
+    cell = _need_str("cell")
+    if not cell:
+        return None, ("必须给出 cell：要优化的设计名；可先用 list_designs "
+                      "查看库里有哪些 cell")
+    view = _need_str("view") or "schematic"
+
+    # 参数空间：非空字典，每维 {min, max, unit?, log?, step?}
+    raw_space = args.get("parameter_space")
+    if not isinstance(raw_space, dict) or not raw_space:
+        return None, ("parameter_space 必须是非空字典：{VAR名: {min, max, "
+                      "unit?, log?, step?}}，至少给一个真正要扫的连续变量")
+    space = {}
+    for name, dim in raw_space.items():
+        label = f"parameter_space[{name!r}]"
+        if not isinstance(dim, dict):
+            return None, f"{label} 必须是对象（{{min, max, ...}}）"
+        low, high = dim.get("min"), dim.get("max")
+        for side, value in (("min", low), ("max", high)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return None, f"{label}.{side} 必须是数值（收到 {value!r}）"
+        if not low < high:
+            return None, f"{label} 要求 min < max（收到 {low} ~ {high}）"
+        log_dim = dim.get("log", False)
+        if not isinstance(log_dim, bool):
+            return None, f"{label}.log 只接受 true/false（收到 {log_dim!r}）"
+        step = dim.get("step")
+        if step is not None:
+            if isinstance(step, bool) or not isinstance(step, (int, float)) \
+                    or step <= 0:
+                return None, f"{label}.step 必须是正数（收到 {step!r}）"
+            if log_dim:
+                return None, (f"{label} 是 log 维：按 log10 空间扫描，不能与 "
+                              "step 同用（要等步长就把 log 设为 false）")
+        if log_dim and low <= 0:
+            return None, (f"{label} 是 log 维：min/max 必须为正数"
+                          f"（收到 {low} ~ {high}）")
+        unit = dim.get("unit")
+        if unit is not None and not isinstance(unit, str):
+            return None, (f"{label}.unit 必须是字符串（ADS 单位表达式）"
+                          f"或 null（收到 {unit!r}）")
+        space[str(name)] = {"min": low, "max": high, "unit": unit,
+                            "log": log_dim, "step": step}
+
+    # 目标：非空数组，每项 {expr, direction, weight?}
+    raw_objectives = args.get("objectives")
+    if not isinstance(raw_objectives, list) or not raw_objectives:
+        return None, ("objectives 必须是非空数组：[{expr, direction, weight?}]，"
+                      "direction 取 minimize / maximize")
+    objectives = []
+    for i, item in enumerate(raw_objectives):
+        if not isinstance(item, dict):
+            return None, f"objectives[{i}] 必须是对象（{{expr, direction, weight?}}）"
+        expr = item.get("expr")
+        if not isinstance(expr, str) or not expr.strip():
+            return None, f"objectives[{i}].expr 必须是非空字符串（数据集表达式）"
+        direction = item.get("direction")
+        if direction not in ("minimize", "maximize"):
+            return None, (f"objectives[{i}].direction 只接受 minimize / "
+                          f"maximize（收到 {direction!r}）")
+        weight = item.get("weight", 1.0)
+        try:
+            weight = objective_weight(weight)
+        except ValueError:
+            return None, f"objectives[{i}].weight 必须是有限的非负数值（收到 {weight!r}）"
+        # 指标提示键（band/kind/at/...）：透传并校验，不认识的键报错（A1）
+        hints, error = _opt_metric_hints(
+            f"objectives[{i}]", item, {"expr", "direction", "weight"}, direction)
+        if error is not None:
+            return None, error
+        objectives.append({"expr": expr.strip(), "direction": direction,
+                           "weight": weight, **hints})
+
+    # 约束：可选数组，每项 {expr, op, value}（v1 仅作可行域过滤）
+    raw_constraints = args.get("constraints") or []
+    if not isinstance(raw_constraints, list):
+        return None, "constraints 必须是数组：[{expr, op, value}]"
+    constraints = []
+    for i, item in enumerate(raw_constraints):
+        if not isinstance(item, dict):
+            return None, f"constraints[{i}] 必须是对象（{{expr, op, value}}）"
+        expr = item.get("expr")
+        if not isinstance(expr, str) or not expr.strip():
+            return None, f"constraints[{i}].expr 必须是非空字符串"
+        op = item.get("op")
+        if op not in _OPT_CONSTRAINT_OPS:
+            return None, (f"constraints[{i}].op 只接受 "
+                          f"{'、'.join(_OPT_CONSTRAINT_OPS)}（收到 {op!r}）")
+        value = item.get("value")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None, f"constraints[{i}].value 必须是数值（收到 {value!r}）"
+        hints, error = _opt_metric_hints(
+            f"constraints[{i}]", item, {"expr", "op", "value"})
+        if error is not None:
+            return None, error
+        constraints.append({"expr": expr.strip(), "op": op,
+                            "value": float(value), **hints})
+
+    method = args.get("method") or "bayes"
+    if method not in ("sweep", "random", "bayes"):
+        return None, f"method 只接受 sweep / random / bayes（收到 {method!r}）"
+
+    budget_raw = args.get("budget") or {}
+    if not isinstance(budget_raw, dict):
+        return None, "budget 必须是对象：{max_sims?, wall_clock_s?}"
+    max_sims = budget_raw.get("max_sims")
+    if max_sims is None:
+        max_sims = opt_cfg.get("max_sims")
+    if isinstance(max_sims, bool) or not isinstance(max_sims, int) or max_sims < 2:
+        return None, ("budget.max_sims 必须是 >=2 的整数：每个作业至少要覆盖"
+                      f"基线点+一次迭代的真实仿真（收到 {max_sims!r}）")
+    wall_clock_s = budget_raw.get("wall_clock_s")
+    if wall_clock_s is None:
+        wall_clock_s = opt_cfg.get("wall_clock_s")
+    if isinstance(wall_clock_s, bool) \
+            or not isinstance(wall_clock_s, (int, float)) \
+            or not 0 < wall_clock_s <= _OPT_WALL_CLOCK_MAX_S:
+        return None, (f"budget.wall_clock_s 必须是 0 < 值 <= "
+                      f"{_OPT_WALL_CLOCK_MAX_S} 的数值（收到 {wall_clock_s!r}）")
+
+    seed = args.get("seed")
+    if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
+        return None, f"seed 必须是整数（收到 {seed!r}）"
+    if seed is None:
+        # 未给 seed：生成非常量种子并记入冻结 spec（A4）。以前缺省按 0，
+        # 同一份 spec 的轨迹完全确定，盘上多个作业的点逐一相同。
+        seed = new_seed()
+
+    # 吸附开关（A3）：缺省取 [optimization] snap_standard_values（默认 false
+    # = 旧行为）；系列默认 E12。生效值一律写进冻结 spec，事后可复现。
+    snap_on = args.get("snap_standard_values")
+    if snap_on is None:
+        snap_on = bool(opt_cfg.get("snap_standard_values", False))
+    if not isinstance(snap_on, bool):
+        return None, f"snap_standard_values 只接受 true/false（收到 {snap_on!r}）"
+    snap_series = args.get("snap_series")
+    if snap_series is None:
+        snap_series = str(opt_cfg.get("snap_series") or "E12")
+    if not isinstance(snap_series, str) or snap_series.strip().upper() not in SNAP_SERIES:
+        return None, (f"snap_series 只接受 {' / '.join(SNAP_SERIES)}"
+                      f"（收到 {snap_series!r}）")
+
+    spec = {
+        "workspace": workspace, "library": library, "cell": cell, "view": view,
+        "parameter_space": space, "objectives": objectives,
+        "constraints": constraints, "method": method,
+        "budget": {"max_sims": int(max_sims),
+                   "wall_clock_s": float(wall_clock_s)},
+        "seed": int(seed),
+        "snap_standard_values": snap_on,
+        "snap_series": snap_series.strip().upper(),
+    }
+    return spec, None
+
+
+def _opt_job_summary(job) -> dict:
+    """把 OptimizationJob 收敛成回给模型的摘要 dict（契约 §1.5 handler 约定）。
+
+    完整 points 历史留在作业落盘里，只回尾部若干条 —— 既保住上下文预算，
+    也逼着模型只引用作业内的新鲜仿真结论。
+
+    另带 seed（复现用，冻结在 spec 里）与 snap（E 系列吸附记录；未启用/
+    未触发为 None）：吸附采用后工作区持有的是吸附值而不是连续最优，模型
+    必须能从 snap 块看到最终留在工作区里的是哪个点（final_point_id）。
+    """
+    import copy
+
+    points = list(getattr(job, "points", None) or [])
+    progress = dict(getattr(job, "progress", None) or {})
+    best_point = None
+    best_id = progress.get("best_point_id")
+    if best_id:
+        best_point = next((p for p in points
+                           if p.get("point_id") == best_id), None)
+    spec = getattr(job, "spec", None) or {}
+    snap = getattr(job, "snap", None)
+    return {
+        "job_id": str(getattr(job, "job_id", "") or ""),
+        "state": str(getattr(job, "state", "") or "unknown"),
+        "stop_reason": getattr(job, "stop_reason", None),
+        "partial": bool(getattr(job, "partial", False)),
+        "progress": progress,
+        "best_point": best_point,
+        "points_tail": points[-_OPT_POINTS_TAIL:],
+        "n_points": len(points),
+        "seed": spec.get("seed"),
+        "snap": copy.deepcopy(snap) if isinstance(snap, dict) else None,
+        "spec_sha256": str(getattr(job, "spec_sha256", "")
+                           or spec.get("spec_sha256", "")),
+    }
+
+
+def run_optimization_handler(cfg: dict, args: dict, job_id: str = "",
+                             cancel_event=None, *, on_job_state=None) -> dict:
+    """run_optimization 的本地执行入口（后端本地工具，不派发到 ADS）。
+
+    流程（契约 §1.5 handler 约定 / §3 状态与取消语义）：
+      1. 纯本地参数校验，不合格直接回中文 error，不开作业；
+      2. 后台线程跑 opt_orchestrator.run_opt_job(job, config, cancel_event)
+         （契约 §1.3 冻结签名；真预算 max_sims / wall_clock_s 在作业内部，
+         线程模式同 design_service 的编排方式）；
+      3. 主线程等待工作线程完成，转发轮次取消；超出后端等待上限时请求
+         取消，返回 wait_timeout，正在执行的步骤在安全边界收尾；
+      4. 回 job 摘要：state / stop_reason / progress / best_point /
+         points_tail / partial（+job_id / spec_sha256 / seed / snap / ok）。
+
+    cancel_event 是可选的轮次取消事件。on_job_state 在派发、等待超时和工作
+    线程退出时报告作业实际 ID。job_id 保留给既有验收调用方，作业 ID 由
+    OptimizationJob 生成。
+    """
+    import threading
+
+    import config as config_mod
+
+    opt_cfg = config_mod.optimization_cfg()
+    if opt_cfg.get("warnings"):
+        log.warning("[optimization] 配置告警: %s", "; ".join(opt_cfg["warnings"]))
+    # spec 提交即冻结（契约 §2：objectives/constraints/parameter_space 不可变，
+    # 改 = 新作业）；run_cfg 带给编排器：backend 全量 cfg + [optimization] 读值。
+    try:
+        spec, error = _validate_run_optimization_args(args, opt_cfg)
+        if error is not None:
+            return {"error": error}
+        job = _new_optimization_job(spec)
+    except Exception as e:  # noqa: BLE001 —— 模块缺失/构造失败都要说人话
+        log.error("run_optimization 无法创建优化作业: %s: %s",
+                  type(e).__name__, e)
+        return {"error": f"无法创建优化作业（optimization_job 模块未就绪？）："
+                         f"{type(e).__name__}: {e}"}
+
+    # 编排器调用约定（opt_orchestrator.resolve_config / _default_executor）：
+    #   config["cfg"] = tools 配置（默认 executor 执行 set_design_variables /
+    #     run_simulation 等 ADS 工具要用）；execute 缺它会直接报错；
+    #   max_sims / batch_k / wall_clock_s / stale_batches / enable_bayes 平铺
+    #     在顶层（resolve_config 只读顶层，不认嵌套段）；
+    #   再附一份 "optimization"（去掉 warnings）便于 provenance/诊断溯源。
+    opt_only = {k: v for k, v in opt_cfg.items() if k != "warnings"}
+    run_cfg: dict = {"cfg": dict(cfg or {})}
+    run_cfg.update(opt_only)
+    run_cfg["optimization"] = opt_only
+    orch_cancel = threading.Event()
+    if cancel_event is not None and cancel_event.is_set():
+        orch_cancel.set()
+    thread_error: list = []
+
+    def _run() -> None:
+        try:
+            import opt_orchestrator
+
+            opt_orchestrator.run_opt_job(job, run_cfg, orch_cancel)
+        except Exception as e:  # noqa: BLE001 —— 线程内异常装盒回传主线程
+            thread_error.append(f"{type(e).__name__}: {e}")
+            log.exception("优化编排器异常 job_id=%s",
+                          getattr(job, "job_id", ""))
+        finally:
+            if on_job_state:
+                on_job_state(job.job_id, "settled")
+
+    worker = threading.Thread(target=_run, name="opt-orchestrator", daemon=True)
+    if on_job_state:
+        on_job_state(job.job_id, "running")
+    try:
+        worker.start()
+    except RuntimeError:
+        if on_job_state:
+            on_job_state(job.job_id, "settled")
+        raise
+
+    wait_timeout = False
+    deadline = time.monotonic() + timeout_for(cfg, "run_optimization")
+    while worker.is_alive():
+        if cancel_event is not None and cancel_event.is_set():
+            orch_cancel.set()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            wait_timeout = True
+            orch_cancel.set()
+            if on_job_state:
+                on_job_state(job.job_id, "cancel_requested")
+            break
+        worker.join(timeout=min(_OPT_POLL_INTERVAL_S, remaining))
+
+    summary = _opt_job_summary(job)
+    if wait_timeout:
+        summary["wait_timeout"] = True
+        summary["partial"] = True
+        summary["note"] = ("已超过后端等待上限并请求取消，当前步骤在安全边界收尾；"
+                           "以上只是部分结果，不得当作完整结论引用")
+    if thread_error:
+        summary["error"] = f"优化编排器异常：{thread_error[0]}"
+    elif getattr(job, "error", None):
+        summary["error"] = str(job.error)
+    if getattr(job, "stop_detail", None):
+        summary["stop_detail"] = str(job.stop_detail)
+    best = summary["best_point"] or {}
+    has_feasible_best = best.get("feasible") is True and best.get("objective") is not None
+    if summary["state"] == "done" and not wait_timeout and not has_feasible_best:
+        summary.setdefault("error", "优化已结束，未找到满足约束且指标可验证的方案。")
+    summary["ok"] = (summary["state"] == "done" and not summary["partial"]
+                      and has_feasible_best and not summary.get("error"))
+    return summary
+
+
+# ---------------------------------------------------------------------------
+# 兼容性快照（2026-11-28 追加）：agent._system_prompt 每回合调用
+# tools_mod.compat_snapshot(cfg) 生成「非 2027 环境提示词附注」的依据，
+# 但此前本模块没有这个函数，AttributeError 被吞 → 附注永不生效，这里补齐。
+# 有意放在文件末尾追加、不动上方既有代码；os/adscompat/paths 三个依赖
+# 也就近在这里导入（模块级任意位置的 import 合法，执行先于任何调用）。
+# ---------------------------------------------------------------------------
+
+import os
+
+import adscompat
+import paths
+
+#: compat_snapshot 结果缓存，键 = (normcase 安装目录, 目录 mtime)。
+#: 为什么缓存：每次构建系统提示词都扫注册表 + 读 buildInfo.xml 太浪费，
+#: 进程内安装环境不会随回合变化；为什么带 mtime：安装升级/卸载后
+#: 目录 mtime 变化即自动重探，不需要重启后端。
+_COMPAT_SNAPSHOT_CACHE: dict[tuple[str, float], dict] = {}
+
+
+def _compat_install_candidates(cfg: dict) -> list:
+    """按可信度从高到低列出候选 ADS 安装目录。
+
+    优先级与后端其它安装判定一致：cfg 显式指定 > 环境变量 HPEESOF_DIR
+    （官方启动 ADS 时必设，最能代表"当前正在运行的这个安装"）>
+    install_state 里登记过的安装（有官方年份证据者优先，其次目录较新者）。
+    """
+    out = []
+    for key in ("ads_dir", "hpeesof_dir"):
+        raw = cfg.get(key)
+        if isinstance(raw, str) and raw.strip():
+            out.append(os.path.normpath(raw.strip()))
+    env_dir = os.environ.get(paths.ENV_ADS_DIR, "")
+    if env_dir.strip():
+        out.append(os.path.normpath(env_dir.strip()))
+    ranked = []
+    for entry in paths.ads_installs().values():
+        ads_dir = str(entry.get("ads_dir") or "").strip()
+        if not ads_dir:
+            continue
+        year = entry.get("year")
+        try:
+            mtime = os.path.getmtime(ads_dir)
+        except OSError:
+            mtime = 0.0
+        ranked.append((1 if isinstance(year, int) and year > 0 else 0, mtime, ads_dir))
+    ranked.sort(reverse=True)
+    out.extend(d for _, _, d in ranked)
+    return out
+
+
+def compat_snapshot(cfg: dict) -> dict:
+    """当前 ADS 环境的兼容性快照，供 agent._system_prompt 消费。
+
+    返回 ``{"available": bool, "ads_version": {year, status, update, build},
+    "capabilities": {"qt_binding": {status, reason, binding}, ...}}``；
+    字段名与 agent.py 消费逻辑严格对齐（snap["available"]、
+    ads_version.year/status/update/build、capabilities.qt_binding.reason/
+    status），任何一侧改动必须两侧同步。
+
+    为什么整体吞异常：这只是提示词附注的依据，探测失败（无 ADS、注册表
+    不可读等）绝不能让对话中断 —— 任何异常一律返回 ``{"available": False}``，
+    agent 侧自然跳过附注。
+    """
+    try:
+        ads_dir = ""
+        for cand in _compat_install_candidates(cfg or {}):
+            if cand and os.path.isdir(cand):
+                ads_dir = cand
+                break
+        if not ads_dir:
+            return {"available": False}
+        key = (os.path.normcase(ads_dir), os.path.getmtime(ads_dir))
+        cached = _COMPAT_SNAPSHOT_CACHE.get(key)
+        if cached is not None:
+            return dict(cached)
+
+        detect = adscompat.detect_version(ads_dir)
+        profile = detect.get("profile")
+        if not isinstance(profile, dict):
+            profile = adscompat.profile_for(detect.get("year")) or {}
+        year = detect.get("year")
+        binding_name = profile.get("qt_binding")
+        if detect.get("status") == "known" and isinstance(year, int):
+            # 为什么带 verified/experimental 后缀：同一句「官方确认 PySide6」
+            # 在实机基线年份与纯文档年份上可信度不同，提示词要能区分。
+            evidence = ("实机回归基线" if profile.get("status") == "verified"
+                        else "官方文档证据，未实机验证")
+            reason = f"ADS {year} {evidence}：Qt 绑定 {binding_name or '?'}"
+        else:
+            reason = "无法确认 ADS 版本，Qt 绑定未知"
+        snap = {
+            "available": True,
+            "install_dir": ads_dir,
+            "detect_source": detect.get("source") or "",
+            "ads_version": {
+                "year": year if isinstance(year, int) else None,
+                "status": detect.get("status") or "unknown",
+                "update": detect.get("update") or "",
+                "build": detect.get("build") or "",
+            },
+            "capabilities": {
+                "qt_binding": {
+                    "status": profile.get("status") or "unknown",
+                    "reason": reason,
+                    "binding": binding_name or None,
+                },
+                "python_console": profile.get("python_console") or "unknown",
+                "automation_api": profile.get("automation_api") or "unknown",
+                "addon_contract": profile.get("addon_contract") or "unverified",
+            },
+        }
+        _COMPAT_SNAPSHOT_CACHE[key] = snap
+        return dict(snap)
+    except Exception:  # noqa: BLE001 — 探测失败绝不上抛（见 docstring）
+        return {"available": False}

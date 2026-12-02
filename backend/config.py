@@ -29,19 +29,74 @@ PROJECT_ROOT = paths.data_root()
 
 CONFIG_PATH = ads_auth.config_path()
 
+#: RF 电路双模式设计策略允许取值（[agent] design_mode 与 /chat design_mode 共用）。
+DESIGN_MODES = ("auto", "library", "explore")
+
+
+def normalize_design_mode(value) -> str:
+    """规范化设计模式：忽略大小写与空白，只接受 auto / library / explore；缺省或非法一律回落 auto。"""
+    if not isinstance(value, str):
+        return "auto"
+    mode = value.strip().lower()
+    return mode if mode in DESIGN_MODES else "auto"
+
+
 DEFAULTS = {
     "llm_base_url": "https://open.bigmodel.cn/api/paas/v4",
     "llm_model": "glm-4.6",
     "llm_api_key": "",
     # 深度思考：auto=智谱官方接口自动开启 / on=始终请求（服务不支持自动降级）/ off=关闭
     "llm_thinking": "auto",
+    # LLM 读超时（秒）：单次请求从发出到响应读完的等待上限（2026-11-27 从
+    # llm.py 硬编码 240s 提为配置，默认不变）。深度思考 + 长回答场景不要调小，
+    # 否则长回复会被中途掐断。
+    "llm_timeout_s": 240,
+    # LLM 建连超时（秒）：TCP/TLS 握手阶段单独限时，独立于读超时 —— 网关
+    # 不可达时快速失败进入重试，而不是陪长读超时干等。
+    "llm_connect_timeout_s": 15,
     "backend_host": "127.0.0.1",
     "backend_port": 8760,
     "ads_host": "127.0.0.1",
     "ads_port": 8761,
-    # 单轮对话允许的 LLM 工具调用轮数。太小时，稍微需要探索的任务
-    # （建视图 / 放元件 / 调参数再复测）会在半路被掐断。
-    "max_tool_steps": 30,
+    # 单轮对话允许的 LLM 工具调用轮数（一次请求 = 一步；一轮并行多个工具
+    # 调用也只算一步）。
+    # 默认 300（2026-11-29：原 60）—— 这不再是日常约束，只是模型失控时的安全带。
+    # 日常的"该不该停"由下面三项决定：单轮运行时间、停滞检测、上下文交接。
+    # 实测依据：52% 的回合跑进 30 步预警区、用户被迫连发"继续"。
+    "max_tool_steps": 300,
+    # RF 双模式设计策略（[agent] design_mode）：
+    # auto=先走模式一拓扑库检索与排列组合，判定不可达时自动升级到模式二探索边界；
+    # library=仅限常用拓扑库检索、排列组合与参数寻优；
+    # explore=跳过库限制，在物理护栏保护下直接探索陌生拓扑结构与可达域边界。
+    "design_mode": "auto",
+    # ---- 步数预算退居安全带（2026-11-29）--------------------------------
+    # 单轮最长运行时间（秒）：到点转总结收尾，不自动延长。0 = 不限。
+    "turn_time_limit_s": 3600.0,
+    # 停滞检测：连续多少步「重复同样的调用且送给模型的结果不变」先提醒、再强制
+    # 收尾。换了参数或结果变了都算有新信息，计数清零。
+    "stall_warn_steps": 4,
+    "stall_stop_steps": 8,
+    # 上下文接近字符预算（context_budget_chars）时不再直接丢弃中间消息并让用户
+    # "继续"，而是把较早的操作整理成任务交接账本、保留本轮用户需求，自动续跑。
+    # false = 旧的直接压缩。
+    "budget_auto_segment": True,
+    # 交接账本上限（字符）：只保留最近这么多记录，更早的省略并注明。
+    "handoff_budget_chars": 12000,
+    # ---- 步数预算自适应（2026-11-09）------------------------------------
+    # 预算自然耗尽时，若本轮真实执行过仿真（说明已进入「调参 → 仿真 → 读数」
+    # 迭代区），自动延长预算继续迭代，而不是立刻转总结收尾。
+    "budget_auto_extend": True,
+    # 每次延长的步数。
+    "budget_extend_steps": 20,
+    # 一轮最多延长次数（0 = 不允许延长）。
+    "budget_extend_max": 1,
+    # 强提醒（剩 ~10% 步）触发后，把纯枚举/检索类工具从工具表里移除，
+    # 物理上阻止收尾阶段继续探索。false = 只靠提示文案劝阻。
+    "budget_prune_tools_on_hard": True,
+    # 双计数副预算（2026-11-09）：按**实际执行的工具调用数**（不是 LLM 往返
+    # 步数）设独立上限，防止单步携带的超大并行批量把真实消耗推出步数口径。
+    # 0 = 不启用（默认，保持纯步数预算）。
+    "budget_max_tool_calls": 0,
     # 长会话上下文预算（字符数）：超过后压缩较早历史，保留系统提示、
     # 原始需求与最近消息。0 = 不压缩。
     "context_budget_chars": 120000,
@@ -63,6 +118,7 @@ DEFAULTS = {
     # 只由 backend/tools.py 的 call() 注入 —— ADS 进程拿不到后端配置，
     # 所以不能在 ADS 端读这个键。留空 = 交给 ADS 端按自己的根目录规则解析。
     "workspace_root": "",
+    "allow_drawio_cloud": False,
     # ---- 独立计算 worker（run_compute，2026-10-30）------------------------
     # NumPy/SciPy 优化、拟合、大规模数据处理在后端计算子进程里执行，
     # 不占 ADS 主线程。以下键都在 [agent] 段。
@@ -129,17 +185,35 @@ def load() -> dict:
     get("llm", "model", "llm_model")
     get("llm", "api_key", "llm_api_key")
     get("llm", "thinking", "llm_thinking")
+    # 请求超时配置化（2026-11-27）：读超时 / 建连超时分离，见 DEFAULTS 注释
+    get("llm", "timeout_s", "llm_timeout_s", gf)
+    get("llm", "connect_timeout_s", "llm_connect_timeout_s", gf)
     get("backend", "host", "backend_host")
     get("backend", "port", "backend_port", gi)
     get("ads", "host", "ads_host")
     get("ads", "port", "ads_port", gi)
     get("agent", "max_tool_steps", "max_tool_steps", gi)
+    get("agent", "design_mode", "design_mode", normalize_design_mode)
+    cfg["design_mode"] = normalize_design_mode(cfg.get("design_mode"))
+    # 步数预算退居安全带（2026-11-29）
+    get("agent", "turn_time_limit_s", "turn_time_limit_s", gf)
+    get("agent", "stall_warn_steps", "stall_warn_steps", gi)
+    get("agent", "stall_stop_steps", "stall_stop_steps", gi)
+    get_bool("agent", "budget_auto_segment", "budget_auto_segment")
+    get("agent", "handoff_budget_chars", "handoff_budget_chars", gi)
+    # 步数预算自适应（2026-11-09）
+    get_bool("agent", "budget_auto_extend", "budget_auto_extend")
+    get("agent", "budget_extend_steps", "budget_extend_steps", gi)
+    get("agent", "budget_extend_max", "budget_extend_max", gi)
+    get_bool("agent", "budget_prune_tools_on_hard", "budget_prune_tools_on_hard")
+    get("agent", "budget_max_tool_calls", "budget_max_tool_calls", gi)
     get("agent", "sim_timeout", "sim_timeout", gi)
     get("agent", "context_budget_chars", "context_budget_chars", gi)
     get_bool("agent", "sim_off_main_thread", "sim_off_main_thread")
     get("agent", "sim_cancel_grace_s", "sim_cancel_grace_s", gf)
     # create_workspace 未给 root/path 时作为默认父目录（见 backend/tools.py）
     get("agent", "workspace_root", "workspace_root")
+    get_bool("agent", "allow_drawio_cloud", "allow_drawio_cloud")
     # 独立计算 worker（run_compute，2026-10-30）
     get("agent", "compute_max_workers", "compute_max_workers", gi)
     get("agent", "compute_queue_capacity", "compute_queue_capacity", gi)
@@ -574,3 +648,126 @@ def update_feedback_settings(
 
     cfg = load()
     return {out_key: cfg[out_key] for out_key in _FEEDBACK_KEYS.values()}
+
+
+# ---------------------------------------------------------------------------
+# 优化回路（run_optimization，2026-11-11 契约 §1.6）--------------------------
+# [optimization] 段只有优化编排这一个消费方（tools.py 的 run_optimization
+# handler / opt_orchestrator），所以独立成函数读取，不并进 load() 的扁平键
+# 空间（本文件保持纯追加，不动 DEFAULTS 与 load()）。语义：非法值一律回落
+# 默认并记入 warnings，绝不抛异常 —— 配置写错不该把整个优化功能弄挂。
+# ---------------------------------------------------------------------------
+
+#: [optimization] 段默认值（契约 §1.6：键与默认值以此为准）。
+_OPT_SECTION_DEFAULTS = {
+    "max_sims": 40,        # 单作业仿真次数预算
+    "batch_k": 4,          # bayes 批大小（允许 3~8）
+    "wall_clock_s": 3600,  # 单作业墙钟预算（秒），硬上限 14400
+    "stale_batches": 3,    # 连续无改进批数 → converged 提前收尾
+    "enable_bayes": True,  # false 时 bayes 自动降级为 random
+    # 2026-11-29 地基修复 A3：达标后把最优点的 RCL 参数吸附到 E 系列常用值。
+    # 默认 false = 旧行为；run_optimization 的同名参数可单次覆盖。
+    "snap_standard_values": False,
+    "snap_series": "E12",  # 吸附起步系列（E12 / E24）：E12 不达标自动退 E24
+}
+
+
+def optimization_cfg() -> dict:
+    """读取 [optimization] 段，返回带 warnings 列表的配置 dict。
+
+    返回键：max_sims / batch_k / wall_clock_s / stale_batches / enable_bayes /
+    snap_standard_values / snap_series，
+    另加 warnings（每项一条中文说明：哪个键非法、回落到了什么默认值）。
+    段缺失不算异常也不算警告 —— 用户没写就全用默认值。
+    """
+    out = dict(_OPT_SECTION_DEFAULTS)
+    warnings: list = []
+    parser = configparser.ConfigParser(interpolation=None)
+    path = ads_auth.config_path()
+    if os.path.exists(path):
+        parser.read(path, encoding="utf-8")
+    if not parser.has_section("optimization"):
+        out["warnings"] = warnings
+        return out
+
+    def _raw(key: str) -> str:
+        try:
+            return parser.get("optimization", key).strip()
+        except configparser.NoOptionError:
+            return ""
+
+    def _int_in(key: str, low: int, high=None) -> None:
+        """整数键：空值=未配置（不告警）；非整数或越界→默认+告警。"""
+        raw = _raw(key)
+        if not raw:
+            return
+        try:
+            value = int(raw)
+        except ValueError:
+            warnings.append(f"[optimization] {key}={raw!r} 不是整数，"
+                            f"回落默认 {out[key]}")
+            return
+        if value < low or (high is not None and value > high):
+            span = f"{low}~{high}" if high is not None else f">= {low}"
+            warnings.append(f"[optimization] {key}={value} 超出允许范围"
+                            f"（{span}），回落默认 {out[key]}")
+            return
+        out[key] = value
+
+    def _num_in(key: str, low, high) -> None:
+        """数值键：要求 low < 值 <= high；非法→默认+告警。"""
+        raw = _raw(key)
+        if not raw:
+            return
+        try:
+            value = float(raw)
+        except ValueError:
+            warnings.append(f"[optimization] {key}={raw!r} 不是数值，"
+                            f"回落默认 {out[key]}")
+            return
+        if not low < value <= high:
+            warnings.append(f"[optimization] {key}={value:g} 超出允许范围"
+                            f"（{low:g} < 值 <= {high:g}），回落默认 {out[key]}")
+            return
+        out[key] = int(value) if value == int(value) else value
+
+    # max_sims 在配置层只挡明显乱写（>=1）；单次请求的 max_sims>=2 由
+    # tools.py 的 handler 按契约 §1.5 校验。
+    _int_in("max_sims", 1)
+    _int_in("batch_k", 3, 8)
+    _num_in("wall_clock_s", 0, 14400)
+    _int_in("stale_batches", 1)
+
+    raw = _raw("enable_bayes")
+    if raw:
+        lowered = raw.lower()
+        if lowered in ("1", "true", "yes", "on"):
+            out["enable_bayes"] = True
+        elif lowered in ("0", "false", "no", "off"):
+            out["enable_bayes"] = False
+        else:
+            warnings.append(f"[optimization] enable_bayes={raw!r} 不是布尔值，"
+                            "回落默认 True")
+
+    raw = _raw("snap_standard_values")
+    if raw:
+        lowered = raw.lower()
+        if lowered in ("1", "true", "yes", "on"):
+            out["snap_standard_values"] = True
+        elif lowered in ("0", "false", "no", "off"):
+            out["snap_standard_values"] = False
+        else:
+            warnings.append(f"[optimization] snap_standard_values={raw!r} 不是布尔值，"
+                            "回落默认 False")
+
+    raw = _raw("snap_series")
+    if raw:
+        series = raw.upper()
+        if series in ("E12", "E24"):
+            out["snap_series"] = series
+        else:
+            warnings.append(f"[optimization] snap_series={raw!r} 不是 E12 / E24，"
+                            f"回落默认 {out['snap_series']}")
+
+    out["warnings"] = warnings
+    return out

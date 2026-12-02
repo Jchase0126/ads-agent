@@ -265,6 +265,7 @@ def _config_status() -> dict:
         # 面板用它在状态栏如实描述"仿真期间界面会不会卡"
         "sim_off_main_thread": CFG["sim_off_main_thread"],
         "sim_timeout": CFG["sim_timeout"],
+        "design_mode": config_mod.normalize_design_mode(CFG.get("design_mode", "auto")),
         # 崩溃反馈的开关（[feedback] 段）。面板据此显示"崩溃时自动打开
         # issue 页"之类的状态；写回走 POST /config 的 feedback_* 字段。
         "feedback_enabled": bool(CFG.get("feedback_enabled", True)),
@@ -358,6 +359,7 @@ def _check_hang(auto_record: bool = True) -> dict:
         "limit": float(cfg["hang_seconds"]),
         "payload": {},
         "auto_reported": None,
+        "orphan_cleared": False,
     }
     try:
         status = feedback.check_stale(feedback.HEARTBEAT_NAME, cfg["hang_seconds"])
@@ -399,7 +401,13 @@ def _check_hang(auto_record: bool = True) -> dict:
             "fingerprint": result.get("fingerprint"),
             "paths": result.get("paths") or {},
         }
-        log.warning("检出 ADS 端卡死（心跳 %.0fs 未更新，进程 %s 不在），已自动生成反馈报告：%s",
+        # 报告过一次就把残档心跳清掉：进程都死了，这份心跳永远不会被更新，
+        # 不清的话看守每 30s 都会拿它重复告警一轮（issue #5：退出 25 小时
+        # 后日志仍在刷）。record 失败则保留残档，下个周期再试。
+        feedback.clear_heartbeat(feedback.HEARTBEAT_NAME)
+        out["orphan_cleared"] = True
+        log.warning("检出 ADS 端上次运行异常退场（心跳 %.0fs 未更新，进程 %s 不在），"
+                    "已生成反馈报告并清理残档心跳：%s",
                     age, pid, (result.get("paths") or {}).get("json") or "（重复，未新增）")
     except Exception as e:  # noqa: BLE001
         log.exception("自动生成卡死报告失败: %s: %s", type(e).__name__, e)
@@ -1671,6 +1679,9 @@ class Handler(BaseHTTPRequestHandler):
         messages = body.get("messages") or []
         allow_python = bool(body.get("allow_python", True))
         model = body.get("model")
+        design_mode = config_mod.normalize_design_mode(
+            body.get("design_mode") or CFG.get("design_mode")
+        )
         if not isinstance(messages, list):
             self._send_json({"error": "messages 必须是数组"}, 400)
             return
@@ -1686,7 +1697,8 @@ class Handler(BaseHTTPRequestHandler):
 
         turn_id = str(body.get("turn_id") or "").strip() or _new_turn_id()
         events: queue.Queue = queue.Queue()
-        turn = agent.Turn(CFG, messages, allow_python=allow_python, model=model,
+        turn_cfg = dict(CFG, design_mode=design_mode)
+        turn = agent.Turn(turn_cfg, messages, allow_python=allow_python, model=model,
                           turn_id=turn_id)
         _register_turn(turn)
         _set_turn_events(turn_id, events)
@@ -1818,6 +1830,18 @@ def main():
                         len(broken), broken)
     except Exception as e:  # noqa: BLE001 — 同上
         log.exception("模型导入启动恢复失败: %s: %s", type(e).__name__, e)
+
+    # 优化作业同理：作业跑在后端进程的线程里、v1 不做断点续跑，上次后端
+    # 退出时还停在 running 的作业不会自己醒来 —— 不标记就永远显示"运行中"。
+    # 不标成 failed（那等于断言优化失败了，实际只是不知道跑没跑完）。
+    try:
+        import optimization_job as oj_mod
+        interrupted = oj_mod.recover_interrupted_jobs()
+        if interrupted:
+            log.warning("启动恢复：%d 个优化作业中断在运行中，已标记为 stopped"
+                        "（已完成点保留）: %s", len(interrupted), interrupted)
+    except Exception as e:  # noqa: BLE001 — 同上
+        log.exception("优化作业启动恢复失败: %s: %s", type(e).__name__, e)
 
     # 崩溃反馈：装异常钩子（未捕获异常/线程崩溃 → 自动落一份报告），
     # 并起心跳/看守线程。都在 serve_forever 之前，否则启动阶段崩了就没人管。
