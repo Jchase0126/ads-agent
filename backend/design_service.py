@@ -18,7 +18,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import threading
 
 import adslog
@@ -221,17 +223,23 @@ def verify_workspace(cfg: dict, job: dj.DesignJob):
 
 def run_design(cfg: dict, spec: dict, project_root: str,
                job: dj.DesignJob | None = None, on_step=None,
-               cancel_event=None) -> dj.DesignJob:
-    """同一设计引用串行化的入口；实际编排在 _run_design_locked。"""
+               cancel_event=None, *, checkpoint_full: bool = True) -> dj.DesignJob:
+    """同一设计引用串行化的入口；实际编排在 _run_design_locked。
+
+    ``checkpoint_full=False``（2026-11-27 F3，优化循环专用）：中间检查点走
+    紧凑轻量写、跳过检查点 1，失败/取消路径仍全量落盘。
+    """
     ref = dict((spec or {}).get("design") or (job.design if job is not None else {}) or {})
     with design_ref_lock(ref):
         return _run_design_locked(cfg, spec, project_root, job=job,
-                                  on_step=on_step, cancel_event=cancel_event)
+                                  on_step=on_step, cancel_event=cancel_event,
+                                  checkpoint_full=checkpoint_full)
 
 
 def _run_design_locked(cfg: dict, spec: dict, project_root: str,
                        job: dj.DesignJob | None = None, on_step=None,
-                       cancel_event=None) -> dj.DesignJob:
+                       cancel_event=None, *,
+                       checkpoint_full: bool = True) -> dj.DesignJob:
     """执行一次完整的设计评估，返回（并持久化）DesignJob。
 
     ``job`` 不为 None 时在其基础上继续（保留原 job_id 与迭代历史）。
@@ -242,6 +250,8 @@ def _run_design_locked(cfg: dict, spec: dict, project_root: str,
     检查点持久化（2026-10-02）：planned / simulating（含已生成的产物路径）/
     数据读取完成 / evaluated 每个关键阶段都落盘 —— 后端在任何一步之后退出，
     重启都能恢复到真实状态，而不是只剩内存里的一份。
+    2026-11-27 F3：``checkpoint_full=False``（优化循环中间轮专用）时中间
+    检查点改走紧凑轻量写（不轮换 .bak），失败/取消路径仍全量落盘。
     """
     import time as _time
     import uuid as _uuid
@@ -257,6 +267,15 @@ def _run_design_locked(cfg: dict, spec: dict, project_root: str,
 
     def cancelled() -> bool:
         return bool(cancel_event is not None and cancel_event.is_set())
+
+    # 2026-11-27 F3：中间检查点二选一 —— 优化循环传 checkpoint_full=False，
+    # 走紧凑轻量写（无 indent、不轮换 .bak，读回 json.load 无差别）；
+    # 失败/取消路径仍全量 _persist，断点恢复与 UI 取消语义不变。
+    def _ckpt() -> None:
+        if checkpoint_full:
+            _persist(project_root, job)
+        else:
+            _persist_light(project_root, job)
 
     def _cancel_stop(reason: str) -> dj.DesignJob:
         """取消收尾：保留一切已完成的东西，只如实标记状态。"""
@@ -304,8 +323,10 @@ def _run_design_locked(cfg: dict, spec: dict, project_root: str,
         log.error("设计任务 %s 工作区不一致，已停止", job.job_id)
         return job
 
-    # 检查点 1：指标与设计引用已确定
-    _persist(project_root, job)
+    # 检查点 1：指标与设计引用已确定（2026-11-27 F3：优化循环的轻量模式下
+    # 跳过 —— 与检查点 2 间隔毫秒级，紧随其后的 simulating 落盘已覆盖此状态）
+    if checkpoint_full:
+        _persist(project_root, job)
 
     iteration = {
         "design_ref": job.design_ref(),
@@ -326,7 +347,7 @@ def _run_design_locked(cfg: dict, spec: dict, project_root: str,
         step(dj.STAGE_SIMULATING, "正在生成网表并仿真…")
         sim_job_id = f"sim_{job.job_id}_{_uuid.uuid4().hex[:8]}"
         job.set_sim(status="running", started_at=dj.utc_now(), ads_job_id=sim_job_id)
-        _persist(project_root, job)   # 检查点 2：仿真进行中（含作业标识）
+        _ckpt()   # 检查点 2：仿真进行中（含作业标识）
         _t_sim = _time.perf_counter()
         try:
             result = tools_mod.call(cfg, "run_simulation", {
@@ -374,7 +395,7 @@ def _run_design_locked(cfg: dict, spec: dict, project_root: str,
         ws_path = (result.get("workspace") or {}).get("path") or ""
         if ws_path:
             job.set_sim(workspace=ws_path)
-        _persist(project_root, job)   # 检查点 3：产物路径已记录
+        _ckpt()   # 检查点 3：产物路径已记录
         if result.get("status") == "no_dataset" or not dataset_path:
             iteration.update({"sim_status": "no_dataset"})
             job.add_iteration(iteration)
@@ -498,10 +519,117 @@ def _run_design_locked(cfg: dict, spec: dict, project_root: str,
         job.transition(dj.STAGE_EVALUATED,
                        f"评估完成：{summary['n_passed']} 项达标 / "
                        f"{summary['n_failed']} 项未达标 / {summary['n_unknown']} 项无法判定")
-    _persist(project_root, job)   # 检查点 5：评估完成
+    _ckpt()   # 检查点 5：评估完成
     step(job.stage, f"评估完成（{summary['verdict']}）")
     log.info("设计任务 %s 评估完成: %s 耗时=%s", job.job_id, summary, _timing)
     return job
+
+
+# ---------------------------------------------------------------------------
+# E 系列吸附（2026-11-27 F5，默认关闭）：连续候选值 → 最近 E 系列常用值
+# ---------------------------------------------------------------------------
+
+#: 变量值形如 "2.28473 nH" / "2.28473nH" / "1.2e3"：数值 + 可选空白 + SI 前缀/单位
+_VAR_VALUE_RE = re.compile(
+    r"^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)(\s*)(.*)$")
+
+#: SI 前缀 → 乘数（2026-11-27 F5）。"meg" 特判优先于单字母（ADS 常见写法）；
+#: m/M 大小写敏感（毫/兆）。
+_SI_PREFIX_MULT = {
+    "f": 1e-15, "p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6,
+    "m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9, "T": 1e12,
+}
+
+
+def _split_var_value(text: str):
+    """拆 "数值[空白]前缀+单位" → (数值, 空白, 前缀, 单位, 乘数)；解析失败返回 None。
+
+    前缀识别：先看 rest[:3] 是否 "meg"（casefold），再看 rest[:1] 是否在
+    SI 前缀表；其余整段当单位（乘数 1）。
+    """
+    m = _VAR_VALUE_RE.match(str(text or ""))
+    if not m:
+        return None
+    try:
+        num = float(m.group(1))
+    except ValueError:
+        return None
+    sep = m.group(2) or ""
+    rest = (m.group(3) or "").strip()
+    if rest[:3].casefold() == "meg":
+        return num, sep, rest[:3], rest[3:].strip(), 1e6
+    if rest[:1] in _SI_PREFIX_MULT:
+        return num, sep, rest[:1], rest[1:].strip(), _SI_PREFIX_MULT[rest[:1]]
+    return num, sep, "", rest, 1.0
+
+
+def _snap_variables(variables: dict, tolerance_pct: float) -> tuple[dict, dict]:
+    """候选变量值吸附到最近 E 系列常用值（2026-11-27 F5）。
+
+    数值部分经 rfcalc.standard_value（tolerance_pct=5.0 → E24）吸附到最近
+    常用值，前缀/单位/书写风格（有无空白）原样保留；解析失败或
+    standard_value 失败的项保留原值并记入 snap_info["skipped"]。绝不抛
+    异常 —— 吸附失败等于开关关闭，优化照常进行。返回 (吸附后 values, 记录)。
+
+    只吸附电阻/电容/电感类单位（Ohm/F/H 及 SI 前缀，如 nH/pF/kOhm）：长度、
+    频率、无量纲等变量没有"常用值"可对，E 系列对它们没有意义，一律原样
+    保留并记入 skipped（2026-11-29 地基修复 A3；判定与结构化优化回路共用
+    opt_orchestrator.rcl_unit_kind）。
+    """
+    from opt_orchestrator import rcl_unit_kind  # 延迟 import：开关关闭不加载
+
+    snap_info: dict = {
+        "enabled": True,
+        "tolerance_pct": tolerance_pct,
+        "series": "",   # 实际使用的系列（由容差档决定，见 rfcalc._e_series_table）
+        "params": {},    # {name: {raw, std, pct_err, series, value}}
+        "skipped": {},   # {name: 原因}
+        "changed": [],   # 实际被改动的变量名
+    }
+    snapped_values: dict = {}
+    try:
+        import rfcalc  # 延迟 import：开关关闭/离线环境不影响主流程
+    except Exception as exc:  # noqa: BLE001
+        snap_info["skipped"]["*"] = f"rfcalc 不可用：{type(exc).__name__}: {exc}"
+        return dict(variables or {}), snap_info
+    # 用一次无害的探针取该容差档对应的系列名（不碰 rfcalc 的私有表）
+    snap_info["series"] = str(rfcalc.standard_value(1.0, tolerance_pct).get("series") or "")
+    for name, raw in (variables or {}).items():
+        parsed = _split_var_value(raw)
+        if parsed is None:
+            snap_info["skipped"][name] = f"无法解析变量值：{raw!r}"
+            snapped_values[name] = raw
+            continue
+        num, sep, prefix, unit, factor = parsed
+        if not rcl_unit_kind(unit):
+            snap_info["skipped"][name] = (
+                f"非电阻/电容/电感单位（{(prefix + unit) or '无单位'}），不吸附")
+            snapped_values[name] = raw
+            continue
+        base = num * factor
+        try:
+            res = rfcalc.standard_value(base, tolerance_pct)
+        except Exception as exc:  # noqa: BLE001 — @_safe 一般不抛，防御到底
+            snap_info["skipped"][name] = f"{type(exc).__name__}: {exc}"
+            snapped_values[name] = raw
+            continue
+        std = res.get("std") if isinstance(res, dict) else None
+        if not isinstance(std, (int, float)) or not std \
+                or std != std or abs(std) == float("inf"):
+            snap_info["skipped"][name] = str((res or {}).get("error")
+                                             or "standard_value 失败")
+            snapped_values[name] = raw
+            continue
+        std = float(std)
+        new_text = f"{std / factor:.12g}{sep}{prefix}{unit}"
+        snapped_values[name] = new_text
+        if abs(std - base) > 1e-6 * abs(base):
+            snap_info["changed"].append(name)
+        snap_info["params"][name] = {
+            "raw": base, "std": std, "value": new_text,
+            "pct_err": res.get("pct_err"), "series": res.get("series"),
+        }
+    return snapped_values, snap_info
 
 
 MAX_OPTIMIZATION_ROUNDS = 20
@@ -548,6 +676,24 @@ def run_optimization(cfg: dict, project_root: str, job_id: str, plan: dict,
     if job is None:
         raise DesignError(f"找不到设计任务 {job_id}（design_jobs/ 下没有该文件）")
 
+    # 旧设计任务首次运行时可能尚未绑定工作区。先解析当前工作区，
+    # 再与结构化优化入口共用设计占用记录。
+    if not job.design.get("workspace"):
+        verify_workspace(cfg, job)
+    from opt_orchestrator import optimization_design_lease
+
+    with optimization_design_lease(
+        job.design.get("workspace"), job.design.get("library"),
+        job.design.get("cell"), job.design.get("view"),
+    ) as acquired:
+        if not acquired:
+            raise DesignError("该设计已有优化作业在执行，请等待其结束后重试。")
+        return _run_design_optimization_locked(
+            cfg, project_root, job, plan, apply_candidate, on_step, cancel_event)
+
+
+def _run_design_optimization_locked(cfg, project_root, job, plan,
+                                    apply_candidate, on_step, cancel_event):
     kind = str(plan.get("kind") or "").strip().lower()
     if kind not in ("continuous", "discrete"):
         raise DesignError(
@@ -570,6 +716,16 @@ def run_optimization(cfg: dict, project_root: str, job_id: str, plan: dict,
     max_iterations = min(max_iterations, MAX_OPTIMIZATION_ROUNDS)
     stop_on_first_pass = bool(plan.get("stop_on_first_pass", True))
     stop_on_error = str(plan.get("on_error") or "stop").lower() != "continue"
+
+    # 2026-11-27 F5：E 系列吸附开关（默认关闭，行为与旧版完全一致）。
+    # 开启后连续候选的变量值在写入 ADS 前吸附到最近 E 系列常用值。
+    snap_enabled = bool(plan.get("snap_standard_values"))
+    try:
+        snap_tolerance_pct = float(plan.get("snap_tolerance_pct") or 5.0)
+    except (TypeError, ValueError):
+        snap_tolerance_pct = 5.0
+    if snap_tolerance_pct <= 0:
+        snap_tolerance_pct = 5.0
 
     def step(stage, text=""):
         if on_step:
@@ -601,11 +757,15 @@ def run_optimization(cfg: dict, project_root: str, job_id: str, plan: dict,
 
         # run_design 的工作区检查发生在仿真阶段；优化在此之前会改 VAR 或元件，
         # 因此必须先检查，避免切换 Workspace 后误改另一个同名设计。
-        ws_error = verify_workspace(cfg, job)
-        if ws_error:
-            job.fail(ws_error)
-            stopped_reason = f"第 {index} 轮前工作区校验失败，已停止"
-            break
+        # 2026-11-27 F4：首轮保留 verify_workspace 快速失败；2026-11-28 复审
+        # 回补：后续轮由 set_design_variables 的 expected_workspace 在服务端
+        # 做零往返路径比对兜底（不符直接 fail 停止），租约互斥仍保证无并发写。
+        if index == 1:
+            ws_error = verify_workspace(cfg, job)
+            if ws_error:
+                job.fail(ws_error)
+                stopped_reason = f"第 {index} 轮前工作区校验失败，已停止"
+                break
 
         label = str(candidate.get("label")
                     or candidate.get("part")
@@ -614,21 +774,42 @@ def run_optimization(cfg: dict, project_root: str, job_id: str, plan: dict,
 
         # ---- 应用候选 ----------------------------------------------------
         try:
+            snap_info = None   # 2026-11-27 F5：吸附记录（开关关闭保持 None）
             if kind == "continuous":
                 variables = dict(candidate.get("variables") or {})
                 if not variables:
                     raise DesignError(f"候选 {label} 没有 variables（连续参数优化靠改 VAR）")
+                if snap_enabled:
+                    # 2026-11-27 F5：吸附到最近 E 系列常用值后再写入 ADS ——
+                    # 仿出来的指标才对应可采购的值；解析失败的项保留原值。
+                    variables, snap_info = _snap_variables(
+                        variables, snap_tolerance_pct)
                 tools_mod.call(cfg, "set_design_variables", {
                     "library": job.design.get("library"),
                     "cell": job.design.get("cell"),
                     "view": job.design.get("view") or DEFAULT_VIEW,
                     "values": variables,
+                    # 2026-11-28 复审回补：每轮写入前由服务端比对工作区
+                    # （_ws_same_path 纯路径比对，无额外 HTTP 往返），
+                    # 修复 F4 把逐轮核对弱化为仅首轮的安全检查削弱。
+                    "expected_workspace": job.design.get("workspace"),
                 })
                 applied = {"variables": variables}
+                if snap_info is not None:
+                    applied["original"] = dict(candidate.get("variables") or {})
             else:
+                # 离散型号选型不吸附（型号不可吸附，2026-11-27 F5）
                 applied = apply_candidate(candidate) or {}
             last_applied_index = index
         except Exception as e:  # noqa: BLE001 — 应用失败要留下证据再决定去留
+            # 2026-11-28 复审回补：工作区不符是环境漂移而非候选问题，
+            # 沿用旧逐轮 verify_workspace 的停止语义 —— 直接 fail，
+            # 绝不误改另一个工作区的同名设计后还继续下一轮。
+            if "当前 ADS 工作区与请求不符" in str(e):
+                err = f"第 {index} 轮写入前工作区校验失败：{e}"
+                job.fail(err)
+                stopped_reason = err
+                break
             job.add_optimization_iteration({
                 "candidate": candidate, "label": label,
                 "status": "apply_failed",
@@ -653,8 +834,11 @@ def run_optimization(cfg: dict, project_root: str, job_id: str, plan: dict,
             "reference_ohm": plan.get("reference_ohm"),
         }
         try:
+            # 2026-11-27 F3：优化中间轮走轻量检查点（紧凑写、跳检查点 1），
+            # 失败/取消路径与终态仍全量落盘。
             job = run_design(cfg, spec, project_root, job=job,
-                             on_step=on_step, cancel_event=cancel_event)
+                             on_step=on_step, cancel_event=cancel_event,
+                             checkpoint_full=False)
         except Exception as e:  # noqa: BLE001
             job.add_optimization_iteration({
                 "candidate": candidate, "label": label, "applied": applied,
@@ -692,6 +876,9 @@ def run_optimization(cfg: dict, project_root: str, job_id: str, plan: dict,
                     "state", ""),
             },
         }
+        if snap_info is not None:
+            # 2026-11-27 F5：吸附记录随轮次落档（raw→std、pct_err、skipped）
+            record["snap"] = snap_info
         job.add_optimization_iteration(record)
         record["n"] = index   # 兜底：迭代记录里必须带轮次号
 
@@ -710,7 +897,11 @@ def run_optimization(cfg: dict, project_root: str, job_id: str, plan: dict,
                     "applied": applied, "summary": summary,
                     "evidence": record["evidence"],
                     "verified_pass": verdict == "pass"}
-        _persist(project_root, job)
+            if snap_info is not None:
+                best["snap"] = dict(snap_info)   # 2026-11-27 F5：随最佳轮传递
+        # 2026-11-27 F3：每轮优化记录仍每轮落盘（UI 实时可见），但改轻量
+        # 紧凑写；终态收尾仍走全量 _persist（.bak 保留最后一次全量内容）。
+        _persist_light(project_root, job)
 
         if verdict == "pass" and stop_on_first_pass:
             stopped_reason = f"第 {index} 轮达标，按要求停止"
@@ -742,7 +933,11 @@ def run_optimization(cfg: dict, project_root: str, job_id: str, plan: dict,
                 raise DesignError(ws_error)
             candidate = dict(best.get("candidate") or {})
             if kind == "continuous":
-                variables = dict(candidate.get("variables") or {})
+                # 2026-11-27 F5：吸附开启时 best.applied.variables 是吸附后
+                # 实际写入并仿真的值，恢复它才与最佳轮数据集一致；关闭时
+                # applied == candidate.variables，行为不变。
+                variables = dict(((best.get("applied") or {}).get("variables"))
+                                 or candidate.get("variables") or {})
                 tools_mod.call(cfg, "set_design_variables", {
                     "library": job.design.get("library"),
                     "cell": job.design.get("cell"),
@@ -929,6 +1124,47 @@ def _persist(project_root: str, job: dj.DesignJob) -> str:
     except OSError as e:
         message = f"{type(e).__name__}: {e}"
         log.error("保存设计任务失败 %s: %s", job.job_id, message)
+        job.save_errors.append({"at": dj.utc_now(), "error": message,
+                                "stage": job.stage})
+        if len(job.save_errors) > 20:
+            del job.save_errors[:-20]
+        return ""
+
+
+def _persist_light(project_root: str, job: dj.DesignJob) -> str:
+    """轻量落盘（2026-11-27 F3）：优化循环中间轮的降频持久化。
+
+    与 _persist（dj.save_job）的差异：紧凑分隔符（无 indent，json.load
+    读回无差别）且**不轮换 .bak** —— .bak 永远保留最近一次全量写入的
+    内容；本写入本身仍原子（tmp + os.replace）。路径、目录与并发锁与
+    design_job 完全共用（必须同锁，否则同 path 的 tmp 并发撕裂）。
+    OSError 口径与 _persist 一致：记 job.save_errors 并返回 ""。
+    """
+    import time as _t
+    try:
+        data = job.to_dict()
+        os.makedirs(dj.job_dir(project_root), exist_ok=True)
+        path = dj.job_path(project_root, job.job_id)
+        tmp = path + ".tmp"
+        with dj._IO_LOCK:
+            with open(tmp, "w", encoding="utf-8") as stream:
+                json.dump(data, stream, ensure_ascii=False,
+                          separators=(",", ":"))
+                stream.flush()
+                os.fsync(stream.fileno())
+            for attempt in range(10):
+                try:
+                    os.replace(tmp, path)
+                    break
+                except PermissionError:
+                    _t.sleep(0.01 * (attempt + 1))   # Windows 上目标文件被读进程握着很常见
+            else:
+                raise PermissionError(
+                    f"设计任务 {job.job_id} 轻量落盘重试 10 次仍被占用")
+        return path
+    except OSError as e:
+        message = f"{type(e).__name__}: {e}"
+        log.error("轻量保存设计任务失败 %s: %s", job.job_id, message)
         job.save_errors.append({"at": dj.utc_now(), "error": message,
                                 "stage": job.stage})
         if len(job.save_errors) > 20:
