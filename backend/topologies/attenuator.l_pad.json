@@ -1,0 +1,159 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "attenuator.l_pad",
+  "class": "attenuator",
+  "name": "衰减器（L 型，最小损耗非对称）",
+  "summary": "一串一并两个电阻的 L 型衰减器：负载侧仍呈现 Z0，但源侧失配（最小损耗法）；元件数最少，代价是输入驻波不恒定。",
+  "ports": 2,
+  "tags": [
+    "attenuator",
+    "l-pad",
+    "resistive",
+    "dc-coupled",
+    "2-element",
+    "mismatched"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "R1",
+        "kind": "R",
+        "role": "series",
+        "nodes": [
+          "P1",
+          "n1"
+        ],
+        "params": {
+          "R": {
+            "var": "r_series"
+          }
+        }
+      },
+      {
+        "id": "R2",
+        "kind": "R",
+        "role": "shunt",
+        "nodes": [
+          "n1",
+          "P2"
+        ],
+        "params": {
+          "R": {
+            "var": "r_shunt"
+          }
+        }
+      },
+      {
+        "id": "W1",
+        "kind": "R",
+        "role": "through",
+        "nodes": [
+          "n1",
+          "P2"
+        ],
+        "params": {
+          "R": "1 mOhm"
+        }
+      }
+    ]
+  },
+  "variables": {
+    "r_series": {
+      "unit": "Ohm",
+      "min": 0.1,
+      "max": 100000,
+      "default": 24.9,
+      "role": "series_resistor",
+      "snap": "E12",
+      "log": true
+    },
+    "r_shunt": {
+      "unit": "Ohm",
+      "min": 1,
+      "max": 100000,
+      "default": 50.2,
+      "role": "shunt_resistor",
+      "snap": "E12",
+      "log": true
+    }
+  },
+  "seeds": [
+    {
+      "id": "load_side_z0",
+      "when": [
+        "Z0",
+        "A_dB"
+      ],
+      "assign": {
+        "r_series": "Z0*(1-exp(-A_dB*log(10)/20))",
+        "r_shunt": "Z0/(1-exp(-A_dB*log(10)/20))*exp(-A_dB*log(10)/20)"
+      },
+      "note": "k = 10^(−A/20)：r_series = Z0(1−k)，r_shunt = Z0·k/(1−k)。对照标准表：50Ω/6dB → 24.9/50.2 ✓。负载侧呈现 Z0；源侧输入阻抗 = Z0·(1−k)+… 失配，这就是'最小损耗'的含义——只在负载侧保 Z0。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "through",
+    "hf_path": "through",
+    "checks": [
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 0
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": 0
+      }
+    ],
+    "notes": "机理：L 型只保负载侧 Z0（例如保护功放输出的衰减器、天线端衰减），源侧驻波随衰减量变化——衰减越大源侧越接近 Z0。同为 6dB 时插入损耗比对称型多一份失配损耗。典型用途：单向衰减（源是强源、负载要保匹配的场合），如 PA 输出到天线的固定衰减、示波器输入端衰减。（dc_path/hf_path 的\"through\"指通路存在且带设计衰减量，不满足 |S21|≈1 的端点判据，故不做端点数值核对；衰减精度由 seeds 的公式与标准值表保证。）"
+  },
+  "guards": [
+    {
+      "rule": "element_count",
+      "elements": [
+        "R1",
+        "R2"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "R1",
+        "master": "ads_rflib:R",
+        "params": {
+          "R": "r_series Ohm"
+        }
+      },
+      {
+        "name": "R2",
+        "master": "ads_rflib:R",
+        "params": {
+          "R": "r_shunt Ohm"
+        }
+      }
+    ],
+    "ports": "TermG",
+    "note": "建图时 W1 不需要（IR 里表达 n1-P2 直连），R2 直接从串联点接地。"
+  },
+  "sources": [
+    "Bowick, RF Circuit Design, 2nd ed., 第 2 章（衰减器与 L 型最小损耗）"
+  ],
+  "status": "draft"
+}

@@ -1,0 +1,169 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "matching.l_highpass",
+  "class": "matching",
+  "name": "L 型匹配（串 C 并 L，高通）",
+  "summary": "串联电容加并联电感的高通 L 网络：与低通 L 网络同样的阻值变换，但直流被隔断，可兼做隔直。",
+  "ports": 2,
+  "tags": [
+    "matching",
+    "l-network",
+    "highpass",
+    "lossless",
+    "lumped",
+    "dc-block",
+    "2-element"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "n1",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "C1",
+        "kind": "C",
+        "role": "series",
+        "nodes": [
+          "P1",
+          "n1"
+        ],
+        "params": {
+          "C": {
+            "var": "C1"
+          }
+        }
+      },
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "shunt",
+        "nodes": [
+          "n1",
+          "0"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "C1": {
+      "unit": "pF",
+      "min": 0.05,
+      "max": 1000,
+      "default": 2.7,
+      "role": "series_reactance",
+      "snap": "E12",
+      "log": true
+    },
+    "L1": {
+      "unit": "nH",
+      "min": 0.1,
+      "max": 1000,
+      "default": 16.1,
+      "role": "shunt_reactance",
+      "snap": "E12",
+      "log": true
+    }
+  },
+  "seeds": [
+    {
+      "id": "zl_gt_zs",
+      "when": [
+        "Zs",
+        "ZL",
+        "f0"
+      ],
+      "assign": {
+        "C1": "1/(sqrt(Zs*(ZL-Zs))*2*pi*f0)",
+        "L1": "ZL/(sqrt(ZL/Zs-1)*2*pi*f0)"
+      },
+      "note": "低通 L 网络的电抗取负号即高通：X_C = −sqrt(Zs(ZL−Zs))（容性），B_L = −sqrt(ZL/Zs−1)/ZL（感性）；元件值取绝对值：C1 = 1/(|X_C|·ω0)，L1 = 1/(|B_L|·ω0) = ZL/(sqrt(ZL/Zs−1)·ω0)。已数值验证：Zs=50、ZL=120、f0=1GHz 时 |S11|≈1e-16。ZL < Zs 用镜像拓扑。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "blocked",
+    "hf_path": "through",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "blocked"
+      },
+      {
+        "type": "hf_path",
+        "value": "through"
+      },
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 40
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": 0
+      },
+      {
+        "type": "phase_trend",
+        "expected": "lag",
+        "band": "mid"
+      }
+    ],
+    "notes": "机理：低通 L 网络的对偶。直流被串 C 隔断（blocked），高频 L 短路、C 直通。有载 Q = sqrt(ZL/Zs−1)，与低通版相同。相位：高通，S21 相位超前。典型用途：需要隔直的匹配（放大器级间、偏置在同一直流通路上的场合）。（高频端点分类：串 C 短路后并 L 把节点对地短路，S11 趋于 −1，为 shunt_short。）（高频端点：串 C 短路、并 L 开路，直通。）"
+  },
+  "guards": [
+    {
+      "rule": "series_low_impedance_in_band",
+      "elements": [
+        "C1"
+      ],
+      "unless": "match_intended"
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1",
+        "C1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "C1",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C1 pF"
+        }
+      },
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {
+          "L": "L1 nH"
+        }
+      }
+    ],
+    "ports": "TermG",
+    "note": "并 L 从串 C 之后节点接地；端口 2 与并 L 同节点。"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 5 章（阻抗匹配）"
+  ],
+  "status": "draft"
+}

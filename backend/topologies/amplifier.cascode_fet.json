@@ -1,0 +1,338 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "amplifier.cascode_fet",
+  "class": "amplifier",
+  "name": "FET 共源-共栅级联放大器（Cascode）",
+  "summary": "两管 FET 共源-共栅（CS+CG）Cascode 小信号放大器骨架：抑制密勒效应、提高反向隔离、输出阻抗与高频稳定性。",
+  "ports": 2,
+  "tags": [
+    "amplifier",
+    "small-signal",
+    "fet3",
+    "cascode",
+    "biased",
+    "high-isolation",
+    "5-element-or-more"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "CDC1",
+        "kind": "C",
+        "role": "dc_block",
+        "nodes": [
+          "P1",
+          "ng1"
+        ],
+        "params": {
+          "C": 1e-09
+        }
+      },
+      {
+        "id": "RG1",
+        "kind": "R",
+        "role": "gate_bias_return",
+        "nodes": [
+          "ng1",
+          "0"
+        ],
+        "params": {
+          "R": 1000000.0
+        }
+      },
+      {
+        "id": "Q1",
+        "kind": "FET3",
+        "role": "cs_stage",
+        "nodes": [
+          "ng1",
+          "ncas",
+          "0"
+        ],
+        "params": {
+          "gm": {
+            "var": "gm"
+          },
+          "gds": {
+            "var": "gds"
+          },
+          "cgs": {
+            "var": "cgs"
+          },
+          "cgd": {
+            "var": "cgd"
+          },
+          "cds": {
+            "var": "cds"
+          },
+          "tau": 1e-11
+        }
+      },
+      {
+        "id": "Q2",
+        "kind": "FET3",
+        "role": "cg_stage",
+        "nodes": [
+          "ng2",
+          "nd2",
+          "ncas"
+        ],
+        "params": {
+          "gm": {
+            "var": "gm"
+          },
+          "gds": {
+            "var": "gds"
+          },
+          "cgs": {
+            "var": "cgs"
+          },
+          "cgd": {
+            "var": "cgd"
+          },
+          "cds": {
+            "var": "cds"
+          },
+          "tau": 1e-11
+        }
+      },
+      {
+        "id": "RG2",
+        "kind": "R",
+        "role": "cascode_gate_bias",
+        "nodes": [
+          "ng2",
+          "0"
+        ],
+        "params": {
+          "R": 1000000.0
+        }
+      },
+      {
+        "id": "CBYP2",
+        "kind": "C",
+        "role": "gate_bypass",
+        "nodes": [
+          "ng2",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "CBYP2"
+          }
+        }
+      },
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "drain_feed",
+        "nodes": [
+          "nd2",
+          "nvdd"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      },
+      {
+        "id": "C2",
+        "kind": "C",
+        "role": "vdd_bypass",
+        "nodes": [
+          "nvdd",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C2"
+          }
+        }
+      },
+      {
+        "id": "CDC2",
+        "kind": "C",
+        "role": "dc_block",
+        "nodes": [
+          "nd2",
+          "P2"
+        ],
+        "params": {
+          "C": 1e-09
+        }
+      }
+    ]
+  },
+  "variables": {
+    "gm": {
+      "unit": "mS",
+      "min": 1,
+      "max": 500,
+      "default": 30,
+      "role": "device_transconductance",
+      "log": true
+    },
+    "gds": {
+      "unit": "uS",
+      "min": 10,
+      "max": 20000,
+      "default": 500,
+      "role": "device_output_conductance",
+      "log": true
+    },
+    "cgs": {
+      "unit": "pF",
+      "min": 0.01,
+      "max": 50,
+      "default": 0.5,
+      "role": "device_capacitance",
+      "log": true
+    },
+    "cgd": {
+      "unit": "pF",
+      "min": 0.005,
+      "max": 20,
+      "default": 0.1,
+      "role": "device_capacitance",
+      "log": true
+    },
+    "cds": {
+      "unit": "pF",
+      "min": 0.005,
+      "max": 20,
+      "default": 0.1,
+      "role": "device_capacitance",
+      "log": true
+    },
+    "CBYP2": {
+      "unit": "pF",
+      "min": 1,
+      "max": 100000,
+      "default": 320,
+      "role": "gate_bypass",
+      "snap": "E12",
+      "log": true
+    },
+    "L1": {
+      "unit": "nH",
+      "min": 1,
+      "max": 100000,
+      "default": 160,
+      "role": "isolation",
+      "snap": "E12",
+      "log": true
+    },
+    "C2": {
+      "unit": "pF",
+      "min": 1,
+      "max": 100000,
+      "default": 320,
+      "role": "bypass",
+      "snap": "E12",
+      "log": true
+    }
+  },
+  "seeds": [],
+  "behavior": {
+    "dc_path": "blocked",
+    "hf_path": "blocked",
+    "checks": [],
+    "notes": "线性小信号模型：Q1（共源）与 Q2（共栅）串联共用漏极偏置电流，均以 FET3 小信号参数表达；直流工作点、噪声系数与高功率线性度需在 ADS 里用实际 GaAs/CMOS/HEMT 器件模型核实。\nFET Cascode：下管 Q1 为共源级，漏极直接接入上管 Q2（共栅级）源极节点 ncas；因 Q2 源极输入阻抗低（≈ 1/gm2），Q1 漏-栅压摆极小，消除 Q1 的 Cgd 密勒倍增；上管 Q2 栅极经 CBYP2 交流接地，大幅降低反向传输 |S12|、提高有效输出阻抗（≈ gm2·ro1·ro2），使输入与输出调谐解耦。工程注意：上管栅极旁路路径上的寄生电感在毫米波/微波频段会诱发负阻振荡，常需在 Q2 栅极串入小电阻（如 10–30 Ω）抑制高频不稳定。（hf_path 为占位：有源条目高频响应非单调，不做端点分类核对。）"
+  },
+  "guards": [
+    {
+      "rule": "dc_path_continuity",
+      "elements": [
+        "CDC1",
+        "L1",
+        "CBYP2"
+      ]
+    },
+    {
+      "rule": "stability_k_gt_1",
+      "elements": [
+        "Q1",
+        "Q2"
+      ]
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "CDC1",
+        "master": "ads_rflib:C",
+        "params": {}
+      },
+      {
+        "name": "RG1",
+        "master": "ads_rflib:R",
+        "params": {}
+      },
+      {
+        "name": "Q1",
+        "master": "ads_rflib:FET",
+        "params": {}
+      },
+      {
+        "name": "Q2",
+        "master": "ads_rflib:FET",
+        "params": {}
+      },
+      {
+        "name": "RG2",
+        "master": "ads_rflib:R",
+        "params": {}
+      },
+      {
+        "name": "CBYP2",
+        "master": "ads_rflib:C",
+        "params": {}
+      },
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {}
+      },
+      {
+        "name": "C2",
+        "master": "ads_rflib:C",
+        "params": {}
+      },
+      {
+        "name": "CDC2",
+        "master": "ads_rflib:C",
+        "params": {}
+      }
+    ],
+    "ports": "TermG",
+    "note": "FET Cascode 骨架：Q1/Q2 对应 ads_rflib:FET 或工艺 PDK 的 RF NMOS/HEMT 模型；建图时需为 Q2 栅极配置正确直流偏置电压，并核查高频稳定性 K > 1。"
+  },
+  "sources": [
+    "Razavi, RF Microelectronics, 2nd ed., 第 5 章（Cascode LNA）",
+    "Pozar, Microwave Engineering, 4th ed., 第 12 章（微波放大器设计）",
+    "device_models.intrinsic_y3（FET3 小信号模型来源）"
+  ],
+  "status": "draft"
+}

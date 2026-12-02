@@ -1,0 +1,129 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "dc_block",
+  "class": "section",
+  "name": "串联隔直电容",
+  "summary": "耦合/隔直电容串在 P1–P2 通路里：阻断直流、带内近似透明；按带内最低频率取容抗为 Z0/10。",
+  "ports": 2,
+  "tags": [
+    "series",
+    "capacitor",
+    "dc_block",
+    "coupling",
+    "ac_coupling",
+    "lossless",
+    "lumped",
+    "1-element"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "C1",
+        "kind": "C",
+        "role": "coupling",
+        "nodes": [
+          "P1",
+          "P2"
+        ],
+        "params": {
+          "C": {
+            "var": "C1"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "C1": {
+      "unit": "pF",
+      "min": 0.1,
+      "max": 100000,
+      "log": true,
+      "default": 100,
+      "snap": "E12",
+      "role": "dc_block"
+    }
+  },
+  "seeds": [
+    {
+      "id": "bypass_rule",
+      "when": [
+        "f0",
+        "Z0"
+      ],
+      "assign": {
+        "C1": "10/(2*pi*f0*Z0)"
+      },
+      "note": "f0 取带内最低频率：该处容抗取 Z0/10（rfcalc.rfic_voltage_bias 的隔直经验规则 |Xc| = Z0/10 → C = 10/(ω·Z0)），由此 |S21| = 0.99875（插损 0.011 dB）、相位超前 2.9°。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "blocked",
+    "hf_path": "through",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "blocked"
+      },
+      {
+        "type": "hf_path",
+        "value": "through"
+      },
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 20
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": 0
+      },
+      {
+        "type": "phase_trend",
+        "expected": "lag",
+        "band": "low"
+      }
+    ],
+    "notes": "机理：与 series_C 同一个电路，用途是隔直/耦合，所以初值按透明取而不是按特征频率取。串联阻抗 Z = 1/(jωC)，两端各接 Z0 时 S21 = jωτ/(1 + jωτ)，τ = 2Z0·C，S11 = 1/(1 + jωτ)。直流隔断（输入呈开路，S11→+1），高频导通；低频侧渐近 +20 dB/dec，高频侧 0 dB/dec。相位：S21 从 +90° 超前回到 0°（一阶超前，低频群时延为负）。对前后级：需要 |Xc| ≪ 2Z0 才不引入损耗与相移——Xc = Z0/10 时插损 0.011 dB、超前 2.9°，Xc = Z0 时已是 −0.97 dB、超前 26.6°；隔断直流，前后级偏置互不影响。隔直电容与前后级的电感（匹配网络、扼流圈）会形成串联或并联谐振，电容越大谐振频率越低；具体位置取决于两侧电感，本条目不含这部分。典型用途：级间耦合、端口隔直、偏置注入点与射频通路之间。灵敏度：转折频率 ∝ 1/C（对数灵敏度 −1）。"
+  },
+  "guards": [
+    {
+      "rule": "series_low_impedance_in_band",
+      "elements": [
+        "C1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "C1",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C1 pF"
+        }
+      }
+    ],
+    "ports": "TermG"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 5 章（阻抗匹配与调谐：偏置与馈电网络）"
+  ],
+  "status": "draft"
+}

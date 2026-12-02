@@ -1,0 +1,148 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "shunt_L",
+  "class": "section",
+  "name": "并联接地电感",
+  "summary": "电感接地并联在通路上：直流把节点对地短路，高频呈开路，是一阶高通节，也用作直流馈电通路。",
+  "ports": 2,
+  "tags": [
+    "shunt",
+    "inductor",
+    "highpass",
+    "lossless",
+    "dc_feed",
+    "lumped",
+    "1-element"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "W1",
+        "kind": "R",
+        "role": "through",
+        "nodes": [
+          "P1",
+          "P2"
+        ],
+        "params": {
+          "R": "1 mOhm"
+        }
+      },
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "shunt",
+        "nodes": [
+          "P2",
+          "0"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "L1": {
+      "unit": "nH",
+      "min": 0.1,
+      "max": 1000,
+      "log": true,
+      "default": 10,
+      "snap": "E12",
+      "role": "shunt_reactance"
+    }
+  },
+  "seeds": [
+    {
+      "id": "f0",
+      "when": [
+        "f0",
+        "Z0"
+      ],
+      "assign": {
+        "L1": "Z0/(2*pi*f0)"
+      },
+      "note": "特征频率 f0 处感抗等于系统阻抗 Z0；此时 |S21| = 2/√5 ≈ 0.894（−0.97 dB）。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "shunt_short",
+    "hf_path": "through",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "shunt_short"
+      },
+      {
+        "type": "hf_path",
+        "value": "through"
+      },
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 20
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": 0
+      },
+      {
+        "type": "phase_trend",
+        "expected": "lag",
+        "band": "mid"
+      }
+    ],
+    "notes": "机理：并联阻抗 Z = jωL 接在节点与地之间。两端各接 Z0 时 S21 = 2jωL/(Z0 + 2jωL) = jωτ/(1 + jωτ)，τ = 2L/Z0；S11 = −Z0/(Z0 + 2jωL)。直流电感短路，输入被对地短路（S11→−1）；高频感抗趋于无穷，直通。低频侧渐近 +20 dB/dec（幅度随频率上升），高频侧 0 dB/dec。相位：S21 从 +90° 超前回到 0°（一阶超前）。对前后级：带内需要 ωL ≫ Z0/2 才不旁路信号；同时它给节点提供直流到地的通路（馈电/偏置回流）。典型用途：高通/匹配节的并联臂、馈电与偏置注入的直流通路、漏极/集电极并联谐振槽路的电感。灵敏度：转折频率 ∝ 1/L（对数灵敏度 −1）。"
+  },
+  "guards": [
+    {
+      "rule": "shunt_high_impedance_in_band",
+      "elements": [
+        "L1"
+      ],
+      "unless": "highpass_intended"
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {
+          "L": "L1 nH"
+        }
+      }
+    ],
+    "ports": "TermG",
+    "note": "W1 是把 P1 与并联节点 P2 相连的理想导线（IR 里用 1 mΩ 电阻表达），建图时直接连线。"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 8 章（微波滤波器：低通原型到高通的变换）"
+  ],
+  "status": "draft"
+}

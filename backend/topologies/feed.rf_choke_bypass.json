@@ -1,0 +1,139 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "feed.rf_choke_bypass",
+  "class": "feed",
+  "name": "射频馈电（RFC + 旁路电容，单端口）",
+  "summary": "串联射频扼流电感接到电源节点、旁路电容把电源节点交流接地：给射频节点馈直流而不扰动射频，是所有有源电路偏置注入的基本节。",
+  "ports": 1,
+  "tags": [
+    "feed",
+    "bias-injection",
+    "choke",
+    "dc-feed",
+    "lumped",
+    "2-element",
+    "1-port"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "choke",
+        "nodes": [
+          "P1",
+          "nvdd"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      },
+      {
+        "id": "C1",
+        "kind": "C",
+        "role": "bypass",
+        "nodes": [
+          "nvdd",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C1"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "L1": {
+      "unit": "nH",
+      "min": 1,
+      "max": 100000,
+      "default": 160,
+      "role": "isolation",
+      "snap": "E12",
+      "log": true
+    },
+    "C1": {
+      "unit": "pF",
+      "min": 1,
+      "max": 100000,
+      "default": 320,
+      "role": "bypass",
+      "snap": "E12",
+      "log": true
+    }
+  },
+  "seeds": [
+    {
+      "id": "band_edges",
+      "when": [
+        "f_low",
+        "Z0"
+      ],
+      "assign": {
+        "L1": "10*Z0/(2*pi*f_low)",
+        "C1": "10/(2*pi*f_low*Z0)"
+      },
+      "note": "按 rfcalc 的经验规则：带内最低频 f_low 处 |XL| = 10·Z0（扼流近似开路），|XC| = Z0/10（旁路近似短路）。自谐振 f_res = 1/(2π√(L1C1)) 恰为 f_low/10，满足 feed_resonance_below_band 护栏（谐振必须远低于频带，否则偏置支路在带内呈低阻、信号被短路到电源）。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "blocked",
+    "hf_path": "blocked",
+    "checks": [],
+    "notes": "单端口条目（P1 接射频节点）：没有 S21 通路，behavior 四键按单端口规则取占位值 blocked，不代表真实通路语义。真实行为：从 P1 看进去 Z = jωL1 + 1/(jωC1)——直流短路（馈电通路），带内 |Z| ≥ 10·Z0（近似开路，不汲取射频功率），串联谐振在 f_low/10。数值验证见 tests/test_topology_behavior.py 的求解自洽检查与 seeds 正值检查。"
+  },
+  "guards": [
+    {
+      "rule": "feed_resonance_below_band",
+      "elements": [
+        "L1",
+        "C1"
+      ]
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {
+          "L": "L1 nH"
+        }
+      },
+      {
+        "name": "C1",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C1 pF"
+        }
+      }
+    ],
+    "ports": "TermG",
+    "note": "单端口条目：P1 接射频节点；扼流另一端经旁路电容接地，直流侧接电源。"
+  },
+  "sources": [
+    "rfcalc.py rfic_voltage_bias 的经验规则（|XL| = 10·Z0、|XC| = Z0/10）",
+    "Bowick, RF Circuit Design, 2nd ed., 第 6 章"
+  ],
+  "status": "draft"
+}

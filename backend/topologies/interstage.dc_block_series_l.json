@@ -1,0 +1,163 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "interstage.dc_block_series_l",
+  "class": "interstage",
+  "name": "级间隔直 + 串联电感",
+  "summary": "串联电容隔直再串一个电感：直流阻断、在 L 与 C 的串联谐振处全通，是级间耦合与简单带通的基本节。",
+  "ports": 2,
+  "tags": [
+    "interstage",
+    "dc-block",
+    "bandpass",
+    "series-resonant",
+    "lossless",
+    "lumped",
+    "2-element"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "C1",
+        "kind": "C",
+        "role": "dc_block",
+        "nodes": [
+          "P1",
+          "n1"
+        ],
+        "params": {
+          "C": {
+            "var": "C1"
+          }
+        }
+      },
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "series_resonator",
+        "nodes": [
+          "n1",
+          "P2"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "C1": {
+      "unit": "pF",
+      "min": 0.05,
+      "max": 1000,
+      "default": 10,
+      "role": "dc_block",
+      "snap": "E12",
+      "log": true
+    },
+    "L1": {
+      "unit": "nH",
+      "min": 0.1,
+      "max": 1000,
+      "default": 10,
+      "role": "series_resonator",
+      "snap": "E12",
+      "log": true
+    }
+  },
+  "seeds": [
+    {
+      "id": "series_resonant",
+      "when": [
+        "f0",
+        "Zch"
+      ],
+      "assign": {
+        "L1": "Zch/(2*pi*f0)",
+        "C1": "1/(2*pi*f0*Zch)"
+      },
+      "note": "串联谐振：f0 = 1/(2π√(L1C1))，谐振处支路阻抗为零、全通；Zch = √(L/C) 决定带宽（Zch 越小通带越窄）。远离 f0 时低频侧被 C 阻断（+20 dB/dec 上升）、高频侧被 L 阻断（−20 dB/dec 下降）。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "blocked",
+    "hf_path": "blocked",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "blocked"
+      },
+      {
+        "type": "hf_path",
+        "value": "blocked"
+      },
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 20
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": -20
+      }
+    ],
+    "notes": "机理：串联谐振在通路里，f0 处 |S21| = 1 全通（理想），直流与极高频都阻断。二阶带通，两侧渐近各 ±20 dB/dec。相位：f0 处过零、两侧各偏 ±90°。对前后级：两侧都隔直流，级间可以各自持独立工作点；通带宽度由 Zch 与 Z0 的比决定（有载 Q ≈ Z0/Zch·…）。典型用途：级间耦合、简单带通、陷波的互补节。"
+  },
+  "guards": [
+    {
+      "rule": "series_low_impedance_in_band",
+      "elements": [
+        "C1",
+        "L1"
+      ],
+      "unless": "bandpass_intended"
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1",
+        "C1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "C1",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C1 pF"
+        }
+      },
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {
+          "L": "L1 nH"
+        }
+      }
+    ],
+    "ports": "TermG"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 8 章（微波滤波器）"
+  ],
+  "status": "draft"
+}

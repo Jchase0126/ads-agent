@@ -1,0 +1,202 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "matching.t_network",
+  "class": "matching",
+  "name": "T 型匹配（低通：串 L-并 C-串 L）",
+  "summary": "两个串联电感夹一个并联电容的低通 T 网络：虚拟电阻 Rv 大于两端阻值，同样多一个 Q 自由度，高通版可用串 C 并 L 实现。",
+  "ports": 2,
+  "tags": [
+    "matching",
+    "t-network",
+    "lowpass",
+    "lossless",
+    "lumped",
+    "3-element"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "series",
+        "nodes": [
+          "P1",
+          "n1"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      },
+      {
+        "id": "C1",
+        "kind": "C",
+        "role": "shunt",
+        "nodes": [
+          "n1",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C1"
+          }
+        }
+      },
+      {
+        "id": "L2",
+        "kind": "L",
+        "role": "series",
+        "nodes": [
+          "n1",
+          "P2"
+        ],
+        "params": {
+          "L": {
+            "var": "L2"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "L1": {
+      "unit": "nH",
+      "min": 0.1,
+      "max": 1000,
+      "default": 13.8,
+      "role": "series_reactance",
+      "snap": "E12",
+      "log": true
+    },
+    "C1": {
+      "unit": "pF",
+      "min": 0.05,
+      "max": 1000,
+      "default": 2.0,
+      "role": "shunt_reactance",
+      "snap": "E12",
+      "log": true
+    },
+    "L2": {
+      "unit": "nH",
+      "min": 0.1,
+      "max": 1000,
+      "default": 15.6,
+      "role": "series_reactance",
+      "snap": "E12",
+      "log": true
+    }
+  },
+  "seeds": [
+    {
+      "id": "two_l_decomposition",
+      "when": [
+        "Zs",
+        "ZL",
+        "Q",
+        "f0"
+      ],
+      "assign": {
+        "L1": "Zs*sqrt(max(Zs,ZL)*(1+Q*Q)/Zs-1)/(2*pi*f0)",
+        "C1": "(sqrt(max(Zs,ZL)*(1+Q*Q)/Zs-1)/(max(Zs,ZL)*(1+Q*Q))+sqrt(max(Zs,ZL)*(1+Q*Q)/ZL-1)/(max(Zs,ZL)*(1+Q*Q)))/(2*pi*f0)",
+        "L2": "ZL*sqrt(max(Zs,ZL)*(1+Q*Q)/ZL-1)/(2*pi*f0)"
+      },
+      "note": "两段 L 网络分解，中点虚拟电阻 Rv = max(Zs,ZL)·(1+Q²)（Rv > max(Zs,ZL) 由构造保证），两段的并联电纳落在同一个中间节点上相加成 C1。已数值验证：Zs=50、ZL=120、Rv=200（即 Q≈1.7）、f0=1GHz 时 |S11|≈1e-16。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "through",
+    "hf_path": "blocked",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "through"
+      },
+      {
+        "type": "hf_path",
+        "value": "blocked"
+      },
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 0
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": -60
+      },
+      {
+        "type": "phase_trend",
+        "expected": "lag",
+        "band": "mid"
+      }
+    ],
+    "notes": "机理：三阶低通梯形（串-并-串），高频渐近 −60 dB/dec。直流直通（两个串 L）。与 π 网络对偶：π 的两个并联朝外，T 的两个串联朝外；两者覆盖同样的阻值变换，但元件值分布不同（T 在高 Q 时两个串联电感都大，中间 C 小）。典型用途：输入/输出匹配、需要直流连续且两侧都要滤高频的场合。"
+  },
+  "guards": [
+    {
+      "rule": "series_low_impedance_in_band",
+      "elements": [
+        "L1",
+        "L2"
+      ],
+      "unless": "match_intended"
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1",
+        "L2",
+        "C1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {
+          "L": "L1 nH"
+        }
+      },
+      {
+        "name": "C1",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C1 pF"
+        }
+      },
+      {
+        "name": "L2",
+        "master": "ads_rflib:L",
+        "params": {
+          "L": "L2 nH"
+        }
+      }
+    ],
+    "ports": "TermG"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 5 章（阻抗匹配）",
+    "Pozar, Microwave Engineering, 4th ed., §5.4"
+  ],
+  "status": "draft"
+}

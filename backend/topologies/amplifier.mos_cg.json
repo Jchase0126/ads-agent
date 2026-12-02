@@ -1,0 +1,307 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "amplifier.mos_cg",
+  "class": "amplifier",
+  "name": "MOSFET 共栅放大器",
+  "summary": "RF MOSFET 共栅小信号放大器骨架（源极宽带输入、栅极交流旁路接地、漏极 RFC 馈电、输出隔直）。",
+  "ports": 2,
+  "tags": [
+    "amplifier",
+    "small-signal",
+    "mos",
+    "mosfet",
+    "fet3",
+    "biased",
+    "common-gate",
+    "wideband",
+    "5-element-or-more"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "CDC1",
+        "kind": "C",
+        "role": "dc_block",
+        "nodes": [
+          "P1",
+          "ns"
+        ],
+        "params": {
+          "C": 1e-09
+        }
+      },
+      {
+        "id": "RS",
+        "kind": "R",
+        "role": "source_bias",
+        "nodes": [
+          "ns",
+          "0"
+        ],
+        "params": {
+          "R": 200.0
+        }
+      },
+      {
+        "id": "Q1",
+        "kind": "FET3",
+        "role": "device",
+        "nodes": [
+          "ng",
+          "nd",
+          "ns"
+        ],
+        "params": {
+          "gm": {
+            "var": "gm"
+          },
+          "gds": {
+            "var": "gds"
+          },
+          "cgs": {
+            "var": "cgs"
+          },
+          "cgd": {
+            "var": "cgd"
+          },
+          "cds": {
+            "var": "cds"
+          },
+          "tau": 2e-12
+        }
+      },
+      {
+        "id": "RG",
+        "kind": "R",
+        "role": "gate_bias_return",
+        "nodes": [
+          "ng",
+          "0"
+        ],
+        "params": {
+          "R": 1000000.0
+        }
+      },
+      {
+        "id": "CBYP",
+        "kind": "C",
+        "role": "gate_bypass",
+        "nodes": [
+          "ng",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "CBYP"
+          }
+        }
+      },
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "drain_feed",
+        "nodes": [
+          "nd",
+          "nvdd"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      },
+      {
+        "id": "C3",
+        "kind": "C",
+        "role": "vdd_bypass",
+        "nodes": [
+          "nvdd",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C3"
+          }
+        }
+      },
+      {
+        "id": "CDC2",
+        "kind": "C",
+        "role": "dc_block",
+        "nodes": [
+          "nd",
+          "P2"
+        ],
+        "params": {
+          "C": 1e-09
+        }
+      }
+    ]
+  },
+  "variables": {
+    "gm": {
+      "unit": "mS",
+      "min": 1,
+      "max": 500,
+      "default": 20,
+      "role": "device_transconductance",
+      "log": true
+    },
+    "gds": {
+      "unit": "uS",
+      "min": 10,
+      "max": 20000,
+      "default": 1000,
+      "role": "device_output_conductance",
+      "log": true
+    },
+    "cgs": {
+      "unit": "pF",
+      "min": 0.01,
+      "max": 50,
+      "default": 0.15,
+      "role": "device_capacitance",
+      "log": true
+    },
+    "cgd": {
+      "unit": "pF",
+      "min": 0.005,
+      "max": 20,
+      "default": 0.03,
+      "role": "device_capacitance",
+      "log": true
+    },
+    "cds": {
+      "unit": "pF",
+      "min": 0.005,
+      "max": 20,
+      "default": 0.05,
+      "role": "device_capacitance",
+      "log": true
+    },
+    "CBYP": {
+      "unit": "pF",
+      "min": 1,
+      "max": 100000,
+      "default": 100,
+      "role": "gate_bypass",
+      "snap": "E12",
+      "log": true
+    },
+    "L1": {
+      "unit": "nH",
+      "min": 1,
+      "max": 100000,
+      "default": 39,
+      "role": "isolation",
+      "snap": "E12",
+      "log": true
+    },
+    "C3": {
+      "unit": "pF",
+      "min": 1,
+      "max": 100000,
+      "default": 100,
+      "role": "bypass",
+      "snap": "E12",
+      "log": true
+    }
+  },
+  "seeds": [],
+  "behavior": {
+    "dc_path": "blocked",
+    "hf_path": "blocked",
+    "checks": [],
+    "notes": "线性小信号模型：RF MOSFET 用固定偏置点下的 FET3 小信号参数近似，不含体效应与噪声；工作点、噪声系数与线性度需回 ADS 用实际工艺模型核实。\nMOSFET 共栅：源极输入、漏极输出、栅极经 CBYP 交流接地。输入阻抗宽带近似为 1/gm（默认 gm=20 mS 即对应 50 Ω 宽带自然匹配），无密勒倍增效应、反向隔离优异、稳定性好，是宽带 CMOS LNA 与 Cascode 上管的经典组态；缺点是纯共栅最小噪声系数受限于 1 + γ/α（约 2–3 dB），常配合噪声抵消或电感源极偏置改善。（hf_path 为占位：有源条目高频响应非单调，不做端点分类核对。）"
+  },
+  "guards": [
+    {
+      "rule": "dc_path_continuity",
+      "elements": [
+        "CDC1",
+        "L1",
+        "CBYP"
+      ]
+    },
+    {
+      "rule": "stability_k_gt_1",
+      "elements": [
+        "Q1"
+      ]
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "CDC1",
+        "master": "ads_rflib:C",
+        "params": {}
+      },
+      {
+        "name": "RS",
+        "master": "ads_rflib:R",
+        "params": {}
+      },
+      {
+        "name": "Q1",
+        "master": "ads_rflib:FET",
+        "params": {},
+        "note": "小信号占位：快评用 FET3 等效 RF MOSFET；ADS 签核建图时替换为工艺 PDK 的 RF NMOS 模型。"
+      },
+      {
+        "name": "RG",
+        "master": "ads_rflib:R",
+        "params": {}
+      },
+      {
+        "name": "CBYP",
+        "master": "ads_rflib:C",
+        "params": {}
+      },
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {}
+      },
+      {
+        "name": "C3",
+        "master": "ads_rflib:C",
+        "params": {}
+      },
+      {
+        "name": "CDC2",
+        "master": "ads_rflib:C",
+        "params": {}
+      }
+    ],
+    "ports": "TermG",
+    "note": "RF MOSFET 共栅骨架：建图时替换 Q1 为实际 RF NMOS 模型，实际电路中源极偏置 RS 也可用射频扼流电感或尾电流源替代以降低损耗。"
+  },
+  "sources": [
+    "Razavi, RF Microelectronics, 2nd ed., 第 5 章（共栅宽带 LNA）",
+    "Lee, The Design of CMOS Radio-Frequency Integrated Circuits, 2nd ed., 第 12 章",
+    "device_models.intrinsic_y3（FET3 小信号模型来源）"
+  ],
+  "status": "draft"
+}

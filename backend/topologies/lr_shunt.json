@@ -1,0 +1,188 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "lr_shunt",
+  "class": "section",
+  "name": "LR 接地（有耗馈电节）",
+  "summary": "电感与电阻串联后接地：低频（直流）经 R 导通到地、高频被电感隔开，用于偏置与馈电的直流通路和阻尼。",
+  "ports": 2,
+  "tags": [
+    "shunt",
+    "inductor",
+    "resistor",
+    "lossy",
+    "dc_feed",
+    "damping",
+    "lumped",
+    "2-element"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "W1",
+        "kind": "R",
+        "role": "through",
+        "nodes": [
+          "P1",
+          "P2"
+        ],
+        "params": {
+          "R": "1 mOhm"
+        }
+      },
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "shunt",
+        "nodes": [
+          "P2",
+          "n1"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      },
+      {
+        "id": "R1",
+        "kind": "R",
+        "role": "shunt",
+        "nodes": [
+          "n1",
+          "0"
+        ],
+        "params": {
+          "R": {
+            "var": "R1"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "L1": {
+      "unit": "nH",
+      "min": 0.1,
+      "max": 10000,
+      "log": true,
+      "default": 100,
+      "snap": "E12",
+      "role": "isolation"
+    },
+    "R1": {
+      "unit": "Ohm",
+      "min": 1,
+      "max": 100000,
+      "log": true,
+      "default": 1000,
+      "snap": "E12",
+      "role": "dc_path_resistance"
+    }
+  },
+  "seeds": [
+    {
+      "id": "damped_feed",
+      "when": [
+        "f0",
+        "Z0",
+        "Rdc"
+      ],
+      "assign": {
+        "L1": "10*Z0/(2*pi*f0)",
+        "R1": "Rdc"
+      },
+      "note": "f0 取带内最低频率：该处感抗取 10·Z0（rfcalc.rfic_voltage_bias 的 RFC 经验规则 |XL| = 10·Z0），使支路在带内近似开路；Rdc 是期望的直流到地电阻（偏置/馈电阻值）。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "through",
+    "hf_path": "through",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "through"
+      },
+      {
+        "type": "hf_path",
+        "value": "through"
+      },
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 0
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": 0
+      },
+      {
+        "type": "phase_trend",
+        "expected": "flat",
+        "band": "mid"
+      }
+    ],
+    "notes": "机理：对地支路阻抗 Z = R1 + jωL1。两端各接 Z0 时 S21 = 2Z/(Z0 + 2Z)。直流 ωL1→0，支路是电阻 R1：R1 ≫ Z0 时 |S21| = 2R1/√(Z0² + 4R1²) 接近 1（R1 = 1 kΩ 时 0.976，−0.21 dB），输入只是被 R1 轻度加载；高频 ωL1 ≫ R1，支路趋于开路，|S21| → 1。两侧渐近斜率都是 0 dB/dec，中间是平滑的单调过渡（没有谐振）。相位：低频 S11 为小负实数，随频率上升支路呈感性，S21 相位略微超前。对前后级：带内要求 |Z| ≫ Z0/2，否则旁路信号；给节点提供直流到地的通路（偏置回流、馈电），R1 决定直流压降。典型用途：栅极/基极偏置的直流通路、带阻尼的馈电（R1 降低 L1 与节点电容形成的并联谐振的 Q）、低频段的阻尼负载。灵敏度：过渡频率 ∝ R1/L1，对 R1 的对数灵敏度为 +1、对 L1 为 −1。"
+  },
+  "guards": [
+    {
+      "rule": "shunt_high_impedance_in_band",
+      "elements": [
+        "L1",
+        "R1"
+      ]
+    },
+    {
+      "rule": "dc_path_continuity",
+      "elements": [
+        "L1",
+        "R1"
+      ]
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {
+          "L": "L1 nH"
+        }
+      },
+      {
+        "name": "R1",
+        "master": "ads_rflib:R",
+        "params": {
+          "R": "R1 Ohm"
+        }
+      }
+    ],
+    "ports": "TermG",
+    "note": "W1 是把 P1 与并联节点 P2 相连的理想导线（IR 里用 1 mΩ 电阻表达），建图时直接连线。"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 5 章（阻抗匹配与调谐：偏置与馈电网络）"
+  ],
+  "status": "draft"
+}

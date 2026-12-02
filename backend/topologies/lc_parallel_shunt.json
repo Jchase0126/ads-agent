@@ -1,0 +1,188 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "lc_parallel_shunt",
+  "class": "section",
+  "name": "并联谐振 LC 接地（带通槽路）",
+  "summary": "L 与 C 并联后接地：谐振频率处阻抗无穷大、|S21| = 1，低频经 L、高频经 C 把节点对地短路，是带通节也是调谐负载。",
+  "ports": 2,
+  "tags": [
+    "shunt",
+    "bandpass",
+    "resonator",
+    "tank",
+    "parallel_lc",
+    "lossless",
+    "lumped",
+    "2-element"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "W1",
+        "kind": "R",
+        "role": "through",
+        "nodes": [
+          "P1",
+          "P2"
+        ],
+        "params": {
+          "R": "1 mOhm"
+        }
+      },
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "resonator",
+        "nodes": [
+          "P2",
+          "0"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      },
+      {
+        "id": "C1",
+        "kind": "C",
+        "role": "resonator",
+        "nodes": [
+          "P2",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C1"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "L1": {
+      "unit": "nH",
+      "min": 0.1,
+      "max": 1000,
+      "log": true,
+      "default": 22,
+      "snap": "E12",
+      "role": "resonator"
+    },
+    "C1": {
+      "unit": "pF",
+      "min": 0.05,
+      "max": 1000,
+      "log": true,
+      "default": 1.2,
+      "snap": "E12",
+      "role": "resonator"
+    }
+  },
+  "seeds": [
+    {
+      "id": "f0",
+      "when": [
+        "f0",
+        "Zch"
+      ],
+      "assign": {
+        "L1": "Zch/(2*pi*f0)",
+        "C1": "1/(2*pi*f0*Zch)"
+      },
+      "note": "由目标中心频率 f0 与选定的谐振阻抗 Zch = √(L/C) 定值。带宽由 Zch 与 Z0/2 的比值决定：Zch 越大带宽越宽、通带插损越小。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "shunt_short",
+    "hf_path": "shunt_short",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "shunt_short"
+      },
+      {
+        "type": "hf_path",
+        "value": "shunt_short"
+      },
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 20
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": -20
+      },
+      {
+        "type": "gd_flatness_ns",
+        "f_low": "200 MHz",
+        "f_high": "2 GHz",
+        "value": 0.43
+      },
+      {
+        "type": "phase_trend",
+        "expected": "lag",
+        "band": "mid"
+      }
+    ],
+    "notes": "机理：并联谐振阻抗在 f0 = 1/(2π√(L1C1)) 处趋于无穷（理想），该点 |S21| = 1。两端各接 Z0 时 S21 = 2Z/(Z0 + 2Z)。低频侧只剩电感，把节点对地短路（S11→−1），随频率上升以 +20 dB/dec 爬升；高频侧只剩电容，再次把节点对地短路（S11→−1），以 −20 dB/dec 滚降。相位：谐振两侧导纳由感性变容性，S21 相位翻转约 180°。对前后级：偏离 f0 时对地呈低阻抗 |Z| = Zch/|ω/ω0 − ω0/ω|，把源、负载旁路掉；|Z| 降到 Z0/2 处是 −3 dB 点，带宽正比于 Zch/Z0。给节点提供直流到地通路（经 L1）。典型用途：调谐负载（集电极/漏极并联谐振槽路）、选频、与有源器件构成振荡回路、带通滤波器的谐振节。灵敏度：f0 对 L1、C1 的对数灵敏度均为 −1/2；带宽正比于 Zch，对 L1、C1 的对数灵敏度为 ±1/2。"
+  },
+  "guards": [
+    {
+      "rule": "shunt_high_impedance_in_band",
+      "elements": [
+        "L1",
+        "C1"
+      ],
+      "unless": "bandpass_intended"
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {
+          "L": "L1 nH"
+        }
+      },
+      {
+        "name": "C1",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C1 pF"
+        }
+      }
+    ],
+    "ports": "TermG",
+    "note": "W1 是把 P1 与并联节点 P2 相连的理想导线（IR 里用 1 mΩ 电阻表达），建图时直接连线。"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 8 章（微波滤波器：带通变换）",
+    "Pozar, Microwave Engineering, 4th ed., 第 6 章（微波谐振器：并联谐振）"
+  ],
+  "status": "draft"
+}

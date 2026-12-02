@@ -1,0 +1,206 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "filter.hpf_3rd",
+  "class": "filter",
+  "name": "三阶高通滤波器（串 C-并 L-串 C，巴特沃斯）",
+  "summary": "三阶巴特沃斯高通梯形（串 C-并 L-串 C）：直流阻断，高频直通，低频 +60 dB/dec。",
+  "ports": 2,
+  "tags": [
+    "filter",
+    "highpass",
+    "ladder",
+    "butterworth",
+    "lossless",
+    "lumped",
+    "dc-block",
+    "3-element"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "C1",
+        "kind": "C",
+        "role": "series",
+        "nodes": [
+          "P1",
+          "n1"
+        ],
+        "params": {
+          "C": {
+            "var": "C1"
+          }
+        }
+      },
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "shunt",
+        "nodes": [
+          "n1",
+          "0"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      },
+      {
+        "id": "C2",
+        "kind": "C",
+        "role": "series",
+        "nodes": [
+          "n1",
+          "P2"
+        ],
+        "params": {
+          "C": {
+            "var": "C2"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "C1": {
+      "unit": "pF",
+      "min": 0.1,
+      "max": 1000,
+      "default": 3.2,
+      "role": "series_reactance",
+      "snap": "E12",
+      "log": true
+    },
+    "L1": {
+      "unit": "nH",
+      "min": 0.1,
+      "max": 1000,
+      "default": 4.0,
+      "snap": "E12",
+      "log": true,
+      "role": "shunt_reactance"
+    },
+    "C2": {
+      "unit": "pF",
+      "min": 0.05,
+      "max": 1000,
+      "default": 3.2,
+      "snap": "E12",
+      "log": true,
+      "role": "series_reactance"
+    }
+  },
+  "seeds": [
+    {
+      "id": "butterworth_fc",
+      "when": [
+        "fc",
+        "Z0"
+      ],
+      "assign": {
+        "C1": "1/(Z0*2*pi*fc)",
+        "L1": "Z0/(2*2*pi*fc)",
+        "C2": "1/(Z0*2*pi*fc)"
+      },
+      "note": "高通梯形（串 C-并 L-串 C）由巴特沃斯原型 g=(1,2,1) 经频率变换：串 C = 1/(g·Z0·ωc)（g=1），并 L = Z0/(g·ωc)（g=2）。已数值验证 fc=1GHz 附近形状正确。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "blocked",
+    "hf_path": "through",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "blocked"
+      },
+      {
+        "type": "hf_path",
+        "value": "through"
+      },
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 60
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": 0
+      },
+      {
+        "type": "s21_max_db",
+        "f_low": "1.5 MHz",
+        "f_high": "120 MHz",
+        "value": -49.6
+      },
+      {
+        "type": "phase_trend",
+        "expected": "lag",
+        "band": "mid"
+      }
+    ],
+    "notes": "机理：低通 C-L-C 原型经频率变换（并 C→并 L、串 L→串 C）得高通梯形：每个电容 C = 1/(g·Z0·ωc)，每个电感 L = Z0/(g·ωc)，g 仍取 (1,2,1)。直流被串 C 阻断（blocked）；高频全部直通。低频渐近 +60 dB/dec。相位高通超前。典型用途：去掉低频干扰与直流、偏置 T 的射频侧。"
+  },
+  "guards": [
+    {
+      "rule": "series_low_impedance_in_band",
+      "elements": [
+        "L1"
+      ],
+      "unless": "filter_intended"
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1",
+        "C1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "C1",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C1 pF"
+        }
+      },
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {
+          "L": "L1 nH"
+        }
+      },
+      {
+        "name": "C2",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C2 pF"
+        }
+      }
+    ],
+    "ports": "TermG"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 8 章（微波滤波器）",
+    "Matthaei, Young & Jones 第 4 章"
+  ],
+  "status": "draft"
+}

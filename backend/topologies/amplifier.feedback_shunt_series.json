@@ -1,0 +1,338 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "amplifier.feedback_shunt_series",
+  "class": "amplifier",
+  "name": "FET 串-并联负反馈宽带放大器",
+  "summary": "FET 共源级加漏-栅并联负反馈电阻 RF（带隔直电容 CFB）与源极串联负反馈电阻 RS：牺牲部分增益换取宽带平坦响应、50 Ω 双端匹配与高稳定性。",
+  "ports": 2,
+  "tags": [
+    "amplifier",
+    "small-signal",
+    "fet3",
+    "feedback",
+    "wideband",
+    "biased",
+    "5-element-or-more"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "CDC1",
+        "kind": "C",
+        "role": "dc_block",
+        "nodes": [
+          "P1",
+          "ng"
+        ],
+        "params": {
+          "C": 1e-09
+        }
+      },
+      {
+        "id": "RG",
+        "kind": "R",
+        "role": "gate_bias_return",
+        "nodes": [
+          "ng",
+          "0"
+        ],
+        "params": {
+          "R": 1000000.0
+        }
+      },
+      {
+        "id": "Q1",
+        "kind": "FET3",
+        "role": "device",
+        "nodes": [
+          "ng",
+          "nd",
+          "ns"
+        ],
+        "params": {
+          "gm": {
+            "var": "gm"
+          },
+          "gds": {
+            "var": "gds"
+          },
+          "cgs": {
+            "var": "cgs"
+          },
+          "cgd": {
+            "var": "cgd"
+          },
+          "cds": {
+            "var": "cds"
+          },
+          "tau": 1e-11
+        }
+      },
+      {
+        "id": "RS",
+        "kind": "R",
+        "role": "series_feedback",
+        "nodes": [
+          "ns",
+          "0"
+        ],
+        "params": {
+          "R": {
+            "var": "RS"
+          }
+        }
+      },
+      {
+        "id": "RF",
+        "kind": "R",
+        "role": "shunt_feedback",
+        "nodes": [
+          "nd",
+          "nfb"
+        ],
+        "params": {
+          "R": {
+            "var": "RF"
+          }
+        }
+      },
+      {
+        "id": "CFB",
+        "kind": "C",
+        "role": "feedback_dc_block",
+        "nodes": [
+          "nfb",
+          "ng"
+        ],
+        "params": {
+          "C": 1e-09
+        }
+      },
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "drain_feed",
+        "nodes": [
+          "nd",
+          "nvdd"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      },
+      {
+        "id": "C2",
+        "kind": "C",
+        "role": "vdd_bypass",
+        "nodes": [
+          "nvdd",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C2"
+          }
+        }
+      },
+      {
+        "id": "CDC2",
+        "kind": "C",
+        "role": "dc_block",
+        "nodes": [
+          "nd",
+          "P2"
+        ],
+        "params": {
+          "C": 1e-09
+        }
+      }
+    ]
+  },
+  "variables": {
+    "gm": {
+      "unit": "mS",
+      "min": 5,
+      "max": 500,
+      "default": 60,
+      "role": "device_transconductance",
+      "log": true
+    },
+    "gds": {
+      "unit": "uS",
+      "min": 10,
+      "max": 10000,
+      "default": 500,
+      "role": "device_output_conductance",
+      "log": true
+    },
+    "cgs": {
+      "unit": "pF",
+      "min": 0.01,
+      "max": 50,
+      "default": 0.5,
+      "role": "device_capacitance",
+      "log": true
+    },
+    "cgd": {
+      "unit": "pF",
+      "min": 0.005,
+      "max": 20,
+      "default": 0.1,
+      "role": "device_capacitance",
+      "log": true
+    },
+    "cds": {
+      "unit": "pF",
+      "min": 0.005,
+      "max": 20,
+      "default": 0.1,
+      "role": "device_capacitance",
+      "log": true
+    },
+    "RF": {
+      "unit": "Ohm",
+      "min": 20,
+      "max": 10000,
+      "default": 270,
+      "role": "shunt_feedback",
+      "snap": "E12",
+      "log": true
+    },
+    "RS": {
+      "unit": "Ohm",
+      "min": 1,
+      "max": 500,
+      "default": 10,
+      "role": "series_feedback",
+      "snap": "E12",
+      "log": true
+    },
+    "L1": {
+      "unit": "nH",
+      "min": 1,
+      "max": 100000,
+      "default": 160,
+      "role": "isolation",
+      "snap": "E12",
+      "log": true
+    },
+    "C2": {
+      "unit": "pF",
+      "min": 1,
+      "max": 100000,
+      "default": 320,
+      "role": "bypass",
+      "snap": "E12",
+      "log": true
+    }
+  },
+  "seeds": [],
+  "behavior": {
+    "dc_path": "blocked",
+    "hf_path": "blocked",
+    "checks": [],
+    "notes": "线性小信号模型：FET3 共源级配合并联电压负反馈（RF + 隔直电容 CFB）与串联电流负反馈（源极电阻 RS），不含电阻热噪声与非线性；噪声系数、P1dB 与大信号稳定性需回 ADS 用真实器件模型核实。\n机理：串-并联双负反馈同时拉低输入/输出阻抗并展平通带增益。当满足 RF·(RS + 1/gm) ≈ Z0² 时，输入 S11 与输出 S22 在宽频带内同时趋近 50 Ω 匹配，中频增益近似为 |S21| ≈ RF/Z0 − 1（以部分增益换取平坦度、超宽带与无条件稳定 K > 1）。CFB 隔离漏极与栅极直流电位；工程上亦常在 RF 支路串联小电感做高频峰化以补偿 Cgs/Cgd 滚降。注意：RF 与 RS 会引入热噪声，低噪声前端应权衡噪声系数代价。（hf_path 为占位：有源条目高频响应非单调，不做端点分类核对。）"
+  },
+  "guards": [
+    {
+      "rule": "dc_path_continuity",
+      "elements": [
+        "CDC1",
+        "CFB",
+        "L1"
+      ]
+    },
+    {
+      "rule": "stability_k_gt_1",
+      "elements": [
+        "Q1",
+        "RF",
+        "RS"
+      ]
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "CDC1",
+        "master": "ads_rflib:C",
+        "params": {}
+      },
+      {
+        "name": "RG",
+        "master": "ads_rflib:R",
+        "params": {}
+      },
+      {
+        "name": "Q1",
+        "master": "ads_rflib:FET",
+        "params": {}
+      },
+      {
+        "name": "RS",
+        "master": "ads_rflib:R",
+        "params": {
+          "R": "RS Ohm"
+        }
+      },
+      {
+        "name": "RF",
+        "master": "ads_rflib:R",
+        "params": {
+          "R": "RF Ohm"
+        }
+      },
+      {
+        "name": "CFB",
+        "master": "ads_rflib:C",
+        "params": {}
+      },
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {}
+      },
+      {
+        "name": "C2",
+        "master": "ads_rflib:C",
+        "params": {}
+      },
+      {
+        "name": "CDC2",
+        "master": "ads_rflib:C",
+        "params": {}
+      }
+    ],
+    "ports": "TermG",
+    "note": "串-并联负反馈宽带放大器骨架：CFB 隔断反馈支路直流，避免漏极直流窜入栅极；建图时需根据实际晶体管偏置方案替换 Q1 并验证噪声系数与宽带稳定性。"
+  },
+  "sources": [
+    "Gonzalez, Microwave Transistor Amplifiers: Analysis and Design, 2nd ed., 第 4 章（宽带负反馈放大器）",
+    "Pozar, Microwave Engineering, 4th ed., 第 12 章",
+    "device_models.intrinsic_y3（FET3 小信号模型来源）"
+  ],
+  "status": "draft"
+}

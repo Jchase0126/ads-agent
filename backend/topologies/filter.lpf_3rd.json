@@ -1,0 +1,220 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "filter.lpf_3rd",
+  "class": "filter",
+  "name": "三阶低通滤波器（C-L-C，巴特沃斯）",
+  "summary": "三阶巴特沃斯低通梯形（并 C-串 L-并 C）：最平坦通带，直流直通，高频 −60 dB/dec。",
+  "ports": 2,
+  "tags": [
+    "filter",
+    "lowpass",
+    "ladder",
+    "butterworth",
+    "lossless",
+    "lumped",
+    "3-element"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "C1",
+        "kind": "C",
+        "role": "shunt",
+        "nodes": [
+          "P1",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C1"
+          }
+        }
+      },
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "series",
+        "nodes": [
+          "P1",
+          "P2"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      },
+      {
+        "id": "C2",
+        "kind": "C",
+        "role": "shunt",
+        "nodes": [
+          "P2",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C2"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "C1": {
+      "unit": "pF",
+      "min": 0.05,
+      "max": 1000,
+      "default": 6.4,
+      "role": "shunt_reactance",
+      "snap": "E12",
+      "log": true
+    },
+    "L1": {
+      "unit": "nH",
+      "min": 0.1,
+      "max": 1000,
+      "default": 31.8,
+      "role": "series_reactance",
+      "snap": "E12",
+      "log": true
+    },
+    "C2": {
+      "unit": "pF",
+      "min": 0.05,
+      "max": 1000,
+      "default": 6.4,
+      "role": "shunt_reactance",
+      "snap": "E12",
+      "log": true
+    }
+  },
+  "seeds": [
+    {
+      "id": "butterworth_fc",
+      "when": [
+        "fc",
+        "Z0"
+      ],
+      "assign": {
+        "C1": "1/(2*pi*fc*Z0)",
+        "L1": "2*Z0/(2*pi*fc)",
+        "C2": "1/(2*pi*fc*Z0)"
+      },
+      "note": "三阶巴特沃斯原型 g = (1, 2, 1)（C-L-C 归一化，g1/g3 并联、g2 串联）：C = g/(Z0·ωc)，L = g·Z0/ωc。等波纹（切比雪夫 0.1dB）原型改用 g = (1.0316, 1.1474, 1.0316)。已数值验证：fc=1GHz、Z0=50 时 |S11| 在 fc 处 ≈0（最平坦）。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "through",
+    "hf_path": "shunt_short",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "through"
+      },
+      {
+        "type": "hf_path",
+        "value": "shunt_short"
+      },
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 0
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": -60
+      },
+      {
+        "type": "s21_min_db",
+        "f_low": "1 MHz",
+        "f_high": "100 MHz",
+        "value": -0.1
+      },
+      {
+        "type": "s11_max_db",
+        "f_low": "1 MHz",
+        "f_high": "100 MHz",
+        "value": -39.1
+      },
+      {
+        "type": "gd_flatness_ns",
+        "f_low": "1 MHz",
+        "f_high": "100 MHz",
+        "value": 0.015
+      },
+      {
+        "type": "phase_trend",
+        "expected": "lag",
+        "band": "mid"
+      }
+    ],
+    "notes": "机理：三阶低通原型按 Z0 与截止频率缩放。直流直通；高频三个电抗元件各贡献 −20 dB/dec。相位在通带内接近平坦、截止附近快速下降。对前后级：两端并联电容会加载直流偏置网络（对 RF 是低阻），馈电点要放在并联电容的'外侧'。典型用途：谐波抑制、中频/射频通道选择性。灵敏度：切比雪夫版本通带边缘对元件误差更敏感；巴特沃斯最平坦、最温和。"
+  },
+  "guards": [
+    {
+      "rule": "shunt_high_impedance_in_band",
+      "elements": [
+        "C1",
+        "C2"
+      ],
+      "unless": "filter_intended"
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1",
+        "C1",
+        "C2"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "C1",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C1 pF"
+        }
+      },
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {
+          "L": "L1 nH"
+        }
+      },
+      {
+        "name": "C2",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C2 pF"
+        }
+      }
+    ],
+    "ports": "TermG"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 8 章（微波滤波器）",
+    "Pozar, Microwave Engineering, 4th ed., §8.3（低通原型与缩放）",
+    "Matthaei, Young & Jones, Microwave Filters, Impedance-Matching Networks, and Coupling Structures, 第 4 章"
+  ],
+  "status": "draft"
+}

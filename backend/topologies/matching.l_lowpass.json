@@ -1,0 +1,175 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "matching.l_lowpass",
+  "class": "matching",
+  "name": "L 型匹配（串 L 并 C，低通）",
+  "summary": "串联电感加并联电容的低通 L 网络：把大于 Z0 的实数负载 ZL 匹配回 Zs，带内最短路径、无额外元件。",
+  "ports": 2,
+  "tags": [
+    "matching",
+    "l-network",
+    "lowpass",
+    "lossless",
+    "lumped",
+    "2-element"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "n1",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "series",
+        "nodes": [
+          "P1",
+          "n1"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      },
+      {
+        "id": "C1",
+        "kind": "C",
+        "role": "shunt",
+        "nodes": [
+          "n1",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C1"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "L1": {
+      "unit": "nH",
+      "min": 0.1,
+      "max": 1000,
+      "default": 9.4,
+      "role": "series_reactance",
+      "snap": "E12",
+      "log": true
+    },
+    "C1": {
+      "unit": "pF",
+      "min": 0.05,
+      "max": 1000,
+      "default": 1.6,
+      "role": "shunt_reactance",
+      "snap": "E12",
+      "log": true
+    }
+  },
+  "seeds": [
+    {
+      "id": "zl_gt_zs",
+      "when": [
+        "Zs",
+        "ZL",
+        "f0"
+      ],
+      "assign": {
+        "L1": "sqrt(Zs*(ZL-Zs))/(2*pi*f0)",
+        "C1": "sqrt(ZL/Zs-1)/(ZL*2*pi*f0)"
+      },
+      "note": "适用于实数负载 ZL > Zs（并联支路朝大阻值一侧）：X_L = sqrt(Zs(ZL−Zs))，B_C = sqrt(ZL/Zs−1)/ZL。已在主会话用快评求解器验证：Zs=50、ZL=120、f0=1GHz 时 |S11|≈1e-16。ZL < Zs 时用本条目的镜像拓扑（并 C 在源侧、串 L 朝负载），见 notes。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "through",
+    "hf_path": "blocked",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "through"
+      },
+      {
+        "type": "hf_path",
+        "value": "blocked"
+      },
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 0
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": -40
+      },
+      {
+        "type": "gd_flatness_ns",
+        "f_low": "150 MHz",
+        "f_high": "1.3 GHz",
+        "value": 0.011
+      },
+      {
+        "type": "phase_trend",
+        "expected": "lag",
+        "band": "mid"
+      }
+    ],
+    "notes": "机理：串 L 与并 C 对 50Ω 体系是二阶低通，在设计频率处把 ZL 变换回 Zs。负载更小（ZL < Zs）时用镜像：并 C 跨在源侧、串 L 串向负载，公式对调 （X_L = sqrt(ZL(Zs−ZL))，B_C = sqrt(Zs/ZL−1)/Zs）。有载 Q = sqrt(ZL/Zs−1)，阻值比越大 Q 越高、带宽越窄、元件越极端。直流直通（L 短路、C 在端口侧为开路不影响通路），高频被并 C 短路（shunt_short）。相位：低通，S21 相位从 0° 随频率下降。对前后级：只在设计频点严格匹配，偏离即失配；对负载方向敏感，接反了不匹配。典型用途：窄带放大器输入/输出匹配、天线调谐。灵敏度：Q 大时元件值对频率与负载的灵敏度都放大。（高频端点分类：串 L 先呈开路，输入反射系数趋于 +1，为 blocked。）"
+  },
+  "guards": [
+    {
+      "rule": "shunt_high_impedance_in_band",
+      "elements": [
+        "C1"
+      ],
+      "unless": "match_intended"
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1",
+        "C1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {
+          "L": "L1 nH"
+        }
+      },
+      {
+        "name": "C1",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C1 pF"
+        }
+      }
+    ],
+    "ports": "TermG",
+    "note": "验证匹配时负载 ZL 接在 P2 与地之间，端口 2 不再另接 50Ω 系统（或把端口 Z 设为 ZL）。"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 5 章（阻抗匹配）",
+    "Pozar, Microwave Engineering, 4th ed., §5.1（L 节与 Q 因子）"
+  ],
+  "status": "draft"
+}

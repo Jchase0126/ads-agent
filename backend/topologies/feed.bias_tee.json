@@ -1,0 +1,213 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "feed.bias_tee",
+  "class": "feed",
+  "name": "偏置三通（Bias Tee，二端口）",
+  "summary": "二端口偏置三通：串联隔直电容 C_blk 阻断直流并透传射频，射频侧经扼流电感 L_rfc 与旁路电容 C_byp 注入直流偏置。",
+  "ports": 2,
+  "tags": [
+    "feed",
+    "bias-tee",
+    "bias-injection",
+    "dc-block",
+    "choke",
+    "lumped",
+    "lossless",
+    "3-element",
+    "2-port"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "C_blk",
+        "kind": "C",
+        "role": "dc_block",
+        "nodes": [
+          "P1",
+          "P2"
+        ],
+        "params": {
+          "C": {
+            "var": "C_blk"
+          }
+        }
+      },
+      {
+        "id": "L_rfc",
+        "kind": "L",
+        "role": "choke",
+        "nodes": [
+          "P2",
+          "nvdd"
+        ],
+        "params": {
+          "L": {
+            "var": "L_rfc"
+          }
+        }
+      },
+      {
+        "id": "C_byp",
+        "kind": "C",
+        "role": "bypass",
+        "nodes": [
+          "nvdd",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C_byp"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "C_blk": {
+      "unit": "pF",
+      "min": 0.5,
+      "max": 100000,
+      "default": 330,
+      "role": "dc_block",
+      "snap": "E12",
+      "log": true
+    },
+    "L_rfc": {
+      "unit": "nH",
+      "min": 1,
+      "max": 100000,
+      "default": 820,
+      "role": "isolation",
+      "snap": "E12",
+      "log": true
+    },
+    "C_byp": {
+      "unit": "pF",
+      "min": 0.5,
+      "max": 100000,
+      "default": 330,
+      "role": "bypass",
+      "snap": "E12",
+      "log": true
+    }
+  },
+  "seeds": [
+    {
+      "id": "band_edges",
+      "when": [
+        "f_low",
+        "Z0"
+      ],
+      "assign": {
+        "C_blk": "10/(2*pi*f_low*Z0)",
+        "L_rfc": "10*Z0/(2*pi*f_low)",
+        "C_byp": "10/(2*pi*f_low*Z0)"
+      },
+      "note": "在带内最低频 f_low 处令 |X_Cblk| = |X_Cbyp| = Z0/10、|X_Lrfc| = 10·Z0：射频通路隔直电容近似短路、偏置支路扼流近似开路，且 L_rfc 与 C_byp 的对地串联谐振 f_res = 1/(2π√(L_rfc·C_byp)) = f_low/10 远低于工作频带，避免带内陷波。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "blocked",
+    "hf_path": "through",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "blocked"
+      },
+      {
+        "type": "hf_path",
+        "value": "through"
+      },
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 20
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": 0
+      },
+      {
+        "type": "notch_at",
+        "expr": "1/(2*pi*sqrt(L_rfc*C_byp))",
+        "tol_rel": 0.02
+      },
+      {
+        "type": "phase_trend",
+        "expected": "flat",
+        "band": "high"
+      }
+    ],
+    "notes": "机理：P1 为纯射频端口，P2 为 RF+DC 复合端口，nvdd 为直流偏置注入点（经 C_byp 交流接地）。直流被 C_blk 阻断在 P1 之外（dc_path=blocked，低频侧渐近 +20 dB/dec）；偏置支路 L_rfc 与 C_byp 在 f_res = 1/(2π√(L_rfc·C_byp)) 处形成对地串联谐振陷波，设计必须确保 f_res 远低于工作频带下限 f_low；远高于 f_res 的射频工作频带内 C_blk 近似短路、L_rfc 近似开路，S21 近似 0 dB 且相位平坦（phase_trend=flat）。工程注意：大电感 L_rfc 存在自身并联谐振 SRF，宽带偏置三通常需多级扼流电感或锥形电感分段覆盖。"
+  },
+  "guards": [
+    {
+      "rule": "series_low_impedance_in_band",
+      "elements": [
+        "C_blk"
+      ]
+    },
+    {
+      "rule": "feed_resonance_below_band",
+      "elements": [
+        "L_rfc",
+        "C_byp"
+      ]
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L_rfc"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "C_blk",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C_blk pF"
+        }
+      },
+      {
+        "name": "L_rfc",
+        "master": "ads_rflib:L",
+        "params": {
+          "L": "L_rfc nH"
+        }
+      },
+      {
+        "name": "C_byp",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C_byp pF"
+        }
+      }
+    ],
+    "ports": "TermG",
+    "note": "P1 接纯射频端，P2 接器件端（RF+DC），nvdd 节点接直流电源并由 C_byp 就近交流接地。"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 5 章（偏置与馈电网络）",
+    "Bowick, RF Circuit Design, 2nd ed., 第 6 章",
+    "rfcalc.py rfic_voltage_bias 的经验规则（|XL| = 10·Z0、|XC| = Z0/10）"
+  ],
+  "status": "draft"
+}

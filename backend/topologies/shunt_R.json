@@ -1,0 +1,57 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "shunt_R",
+  "class": "section",
+  "name": "并联接地电阻",
+  "summary": "电阻接地并联在通路上：与频率无关，R ≫ Z0 时近似透明，用作终端、直流放电与阻尼。",
+  "ports": 2,
+  "tags": ["shunt", "resistor", "lossy", "termination", "damping", "lumped", "1-element"],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {"num": 1, "node": "P1", "z0": 50.0},
+      {"num": 2, "node": "P2", "z0": 50.0}
+    ],
+    "elements": [
+      {"id": "W1", "kind": "R", "role": "through", "nodes": ["P1", "P2"], "params": {"R": "1 mOhm"}},
+      {"id": "R1", "kind": "R", "role": "shunt", "nodes": ["P2", "0"], "params": {"R": {"var": "R1"}}}
+    ]
+  },
+  "variables": {
+    "R1": {"unit": "Ohm", "min": 1, "max": 100000, "log": true, "default": 1000, "snap": "E12", "role": "shunt_resistance"}
+  },
+  "seeds": [
+    {
+      "id": "attenuation",
+      "when": ["Z0", "A_dB"],
+      "locals": {"k": "exp(A_dB*log(10)/20)"},
+      "assign": {"R1": "Z0*k/(2*sqrt(k*k - 1))"},
+      "note": "由目标电压衰减比 k = 10^(A_dB/20) 反推：两端各接 Z0 时 |S21| = 2R/√(Z0² + 4R²) = 1/k，故 R = Z0·k/(2√(k² − 1))。要求 A_dB > 0。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "through",
+    "hf_path": "through",
+    "checks": [
+      {"type": "dc_path", "value": "through"},
+      {"type": "hf_path", "value": "through"},
+      {"type": "slope", "side": "low", "db_per_dec": 0},
+      {"type": "slope", "side": "high", "db_per_dec": 0}
+    ],
+    "notes": "机理：纯电阻对地，响应与频率无关。两端各接 Z0 时 S21 = 2R/(Z0 + 2R)，S11 = −Z0/(Z0 + 2R)，都是实数：R = 1 kΩ、Z0 = 50 Ω 时 |S21| = 0.976（−0.21 dB）、S11 = −0.048。只有 R ≫ Z0 时才满足 through（|S21| 接近 1）的判据；R = Z0/2 时正好 −3 dB，R 与 Z0 可比时它是衰减/终端电阻而非透明节。相位：无相移（S11 为负实数）。对前后级：把节点对地加载，直流连续（可作放电/偏置回流通路），引入热噪声（本线性 IR 不含噪声）。典型用途：输入/输出终端、直流放电、给谐振或滤波节加阻尼、偏置分压的下半臂。灵敏度：|S21| 对 R 的对数灵敏度 = Z0²/(Z0² + 4R²)。"
+  },
+  "guards": [
+    {"rule": "shunt_high_impedance_in_band", "elements": ["R1"], "unless": "attenuation_intended"}
+  ],
+  "ads_build": {
+    "instances": [{"name": "R1", "master": "ads_rflib:R", "params": {"R": "R1 Ohm"}}],
+    "ports": "TermG",
+    "note": "W1 是把 P1 与并联节点 P2 相连的理想导线（IR 里用 1 mΩ 电阻表达），建图时直接连线。"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 4 章（微波网络分析：二端口网络的 S 参数）"
+  ],
+  "status": "draft"
+}

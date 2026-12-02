@@ -1,0 +1,195 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "attenuator.pi",
+  "class": "attenuator",
+  "name": "衰减器（π 型）",
+  "summary": "三个电阻的 π 型衰减器：两端阻抗都是 Z0，衰减量由电阻比精确决定，直流与高频行为相同。",
+  "ports": 2,
+  "tags": [
+    "attenuator",
+    "pi-network",
+    "resistive",
+    "dc-coupled",
+    "3-element"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "R1",
+        "kind": "R",
+        "role": "shunt",
+        "nodes": [
+          "P1",
+          "0"
+        ],
+        "params": {
+          "R": {
+            "var": "r_shunt"
+          }
+        }
+      },
+      {
+        "id": "R2",
+        "kind": "R",
+        "role": "series",
+        "nodes": [
+          "P1",
+          "P2"
+        ],
+        "params": {
+          "R": {
+            "var": "r_series"
+          }
+        }
+      },
+      {
+        "id": "R3",
+        "kind": "R",
+        "role": "shunt",
+        "nodes": [
+          "P2",
+          "0"
+        ],
+        "params": {
+          "R": {
+            "var": "r_shunt"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "r_shunt": {
+      "unit": "Ohm",
+      "min": 1,
+      "max": 100000,
+      "default": 150.5,
+      "role": "shunt_resistor",
+      "snap": "E12",
+      "log": true
+    },
+    "r_series": {
+      "unit": "Ohm",
+      "min": 1,
+      "max": 100000,
+      "default": 37.4,
+      "role": "series_resistor",
+      "snap": "E12",
+      "log": true
+    }
+  },
+  "seeds": [
+    {
+      "id": "symmetric",
+      "when": [
+        "Z0",
+        "A_dB"
+      ],
+      "assign": {
+        "r_series": "Z0*(exp(A_dB*log(10)/10)-1)/(2*exp(A_dB*log(10)/20))",
+        "r_shunt": "Z0*(exp(A_dB*log(10)/20)+1)/(exp(A_dB*log(10)/20)-1)"
+      },
+      "note": "对称 π 型：k = 10^(A/20)（电压比），r_series = Z0(k²−1)/(2k)，r_shunt = Z0(k+1)/(k−1)。对照标准表：50Ω/6dB → 37.4/150.5 ✓。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "through",
+    "hf_path": "through",
+    "checks": [
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 0
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": 0
+      },
+      {
+        "type": "s21_min_db",
+        "f_low": "1 MHz",
+        "f_high": "100 GHz",
+        "value": -6.6
+      },
+      {
+        "type": "s11_max_db",
+        "f_low": "1 MHz",
+        "f_high": "100 GHz",
+        "value": -64.9
+      },
+      {
+        "type": "gd_flatness_ns",
+        "f_low": "1 MHz",
+        "f_high": "100 GHz",
+        "value": 0.01
+      },
+      {
+        "type": "k_min",
+        "value": 1.9
+      },
+      {
+        "type": "phase_trend",
+        "expected": "flat",
+        "band": "mid"
+      }
+    ],
+    "notes": "机理：纯电阻网络，衰减与频率无关（直到电阻寄生起作用）。两端都呈现 Z0（对称设计）。直流直通（电阻网络 DC 与 RF 同样衰减）。功耗：输入功率的四分之一左右耗在串阻上（6dB 时约 3/4 总耗散），注意额定功率。典型用途：级间电平调整、改善驻波（有衰减就有失配改善，6dB 时反射改善一倍）、功率计与接收机前端的定标。（dc_path/hf_path 的\"through\"指通路存在且带设计衰减量，不满足 |S21|≈1 的端点判据，故不做端点数值核对；衰减精度由 seeds 的公式与标准值表保证。）"
+  },
+  "guards": [
+    {
+      "rule": "element_count",
+      "elements": [
+        "R1",
+        "R2",
+        "R3"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "R1",
+        "master": "ads_rflib:R",
+        "params": {
+          "R": "r_shunt Ohm"
+        }
+      },
+      {
+        "name": "R2",
+        "master": "ads_rflib:R",
+        "params": {
+          "R": "r_series Ohm"
+        }
+      },
+      {
+        "name": "R3",
+        "master": "ads_rflib:R",
+        "params": {
+          "R": "r_shunt Ohm"
+        }
+      }
+    ],
+    "ports": "TermG"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., §4.4（衰减器）",
+    "rfcalc.py attenuator_pi 同族公式"
+  ],
+  "status": "draft"
+}

@@ -1,0 +1,328 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "amplifier.cascode_bjt",
+  "class": "amplifier",
+  "name": "BJT 共射-共基级联放大器（Cascode）",
+  "summary": "两管 BJT 共射-共基（CE+CB）Cascode 小信号放大器骨架：抑制密勒效应、显著提高反向隔离与高频带宽。",
+  "ports": 2,
+  "tags": [
+    "amplifier",
+    "small-signal",
+    "bjt3",
+    "cascode",
+    "biased",
+    "high-isolation",
+    "5-element-or-more"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "CDC1",
+        "kind": "C",
+        "role": "dc_block",
+        "nodes": [
+          "P1",
+          "nb1"
+        ],
+        "params": {
+          "C": 1e-09
+        }
+      },
+      {
+        "id": "RB1",
+        "kind": "R",
+        "role": "base_bias_return",
+        "nodes": [
+          "nb1",
+          "0"
+        ],
+        "params": {
+          "R": 1000000.0
+        }
+      },
+      {
+        "id": "Q1",
+        "kind": "BJT3",
+        "role": "ce_stage",
+        "nodes": [
+          "nb1",
+          "ncas",
+          "0"
+        ],
+        "params": {
+          "gm": {
+            "var": "gm"
+          },
+          "rpi": {
+            "var": "rpi"
+          },
+          "gce": 0.0001,
+          "cpi": {
+            "var": "cpi"
+          },
+          "cmu": {
+            "var": "cmu"
+          },
+          "tau": 0.0
+        }
+      },
+      {
+        "id": "Q2",
+        "kind": "BJT3",
+        "role": "cb_stage",
+        "nodes": [
+          "nb2",
+          "nc2",
+          "ncas"
+        ],
+        "params": {
+          "gm": {
+            "var": "gm"
+          },
+          "rpi": {
+            "var": "rpi"
+          },
+          "gce": 0.0001,
+          "cpi": {
+            "var": "cpi"
+          },
+          "cmu": {
+            "var": "cmu"
+          },
+          "tau": 0.0
+        }
+      },
+      {
+        "id": "RB2",
+        "kind": "R",
+        "role": "cascode_base_bias",
+        "nodes": [
+          "nb2",
+          "0"
+        ],
+        "params": {
+          "R": 1000000.0
+        }
+      },
+      {
+        "id": "CBYP2",
+        "kind": "C",
+        "role": "base_bypass",
+        "nodes": [
+          "nb2",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "CBYP2"
+          }
+        }
+      },
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "collector_feed",
+        "nodes": [
+          "nc2",
+          "nvdd"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      },
+      {
+        "id": "C2",
+        "kind": "C",
+        "role": "vdd_bypass",
+        "nodes": [
+          "nvdd",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C2"
+          }
+        }
+      },
+      {
+        "id": "CDC2",
+        "kind": "C",
+        "role": "dc_block",
+        "nodes": [
+          "nc2",
+          "P2"
+        ],
+        "params": {
+          "C": 1e-09
+        }
+      }
+    ]
+  },
+  "variables": {
+    "gm": {
+      "unit": "mS",
+      "min": 1,
+      "max": 500,
+      "default": 40,
+      "role": "device_transconductance",
+      "log": true
+    },
+    "rpi": {
+      "unit": "Ohm",
+      "min": 10,
+      "max": 100000,
+      "default": 1000,
+      "role": "device_input_resistance",
+      "log": true
+    },
+    "cpi": {
+      "unit": "pF",
+      "min": 0.05,
+      "max": 200,
+      "default": 2.0,
+      "role": "device_capacitance",
+      "log": true
+    },
+    "cmu": {
+      "unit": "pF",
+      "min": 0.01,
+      "max": 50,
+      "default": 0.5,
+      "role": "device_capacitance",
+      "log": true
+    },
+    "CBYP2": {
+      "unit": "pF",
+      "min": 1,
+      "max": 100000,
+      "default": 320,
+      "role": "base_bypass",
+      "snap": "E12",
+      "log": true
+    },
+    "L1": {
+      "unit": "nH",
+      "min": 1,
+      "max": 100000,
+      "default": 160,
+      "role": "isolation",
+      "snap": "E12",
+      "log": true
+    },
+    "C2": {
+      "unit": "pF",
+      "min": 1,
+      "max": 100000,
+      "default": 320,
+      "role": "bypass",
+      "snap": "E12",
+      "log": true
+    }
+  },
+  "seeds": [],
+  "behavior": {
+    "dc_path": "blocked",
+    "hf_path": "blocked",
+    "checks": [],
+    "notes": "线性小信号模型：Q1（共射）与 Q2（共基）共用同一工作电流，均以 BJT3 混合 π 参数表达，直流偏置用理想 RFC 与交流旁路表达；非线性、噪声与基极分压偏置网络需在 ADS 里用真实 BJT 器件模型核实。\nBJT Cascode：下管 Q1 为共射级，集电极直接驱动上管 Q2（共基级）的发射极节点 ncas；因 Q2 发射极输入阻抗极低（≈ 1/gm），Q1 电压增益约为 −1，从而消除 Q1 密勒电容倍增、展宽高频响应；同时 Q2 基极经 CBYP2 交流接地，把输出端与输入端隔离（|S12| 显著低于单管共射），使输入与输出匹配解耦并提高高输出阻抗。需注意：两管串联需要更高的电源电压裕量，且 CBYP2 寄生电感过大可能引起高频负阻振荡。（hf_path 为占位：有源条目高频响应非单调，不做端点分类核对。）"
+  },
+  "guards": [
+    {
+      "rule": "dc_path_continuity",
+      "elements": [
+        "CDC1",
+        "L1",
+        "CBYP2"
+      ]
+    },
+    {
+      "rule": "stability_k_gt_1",
+      "elements": [
+        "Q1",
+        "Q2"
+      ]
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "CDC1",
+        "master": "ads_rflib:C",
+        "params": {}
+      },
+      {
+        "name": "RB1",
+        "master": "ads_rflib:R",
+        "params": {}
+      },
+      {
+        "name": "Q1",
+        "master": "device_lib:UserBJT",
+        "params": {},
+        "note": "占位引用：下管共射 BJT，建图前需从器件库导入实际 BJT 模型并替换。"
+      },
+      {
+        "name": "Q2",
+        "master": "device_lib:UserBJT",
+        "params": {},
+        "note": "占位引用：上管共基 BJT，建图前需从器件库导入实际 BJT 模型并替换。"
+      },
+      {
+        "name": "RB2",
+        "master": "ads_rflib:R",
+        "params": {}
+      },
+      {
+        "name": "CBYP2",
+        "master": "ads_rflib:C",
+        "params": {}
+      },
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {}
+      },
+      {
+        "name": "C2",
+        "master": "ads_rflib:C",
+        "params": {}
+      },
+      {
+        "name": "CDC2",
+        "master": "ads_rflib:C",
+        "params": {}
+      }
+    ],
+    "ports": "TermG",
+    "note": "BJT Cascode 骨架：Q1/Q2 的 master 为占位引用，建图前必须导入实际 BJT 模型并配置上下管基极偏置分压网络。"
+  },
+  "sources": [
+    "Razavi, RF Microelectronics, 2nd ed., 第 5 章（Cascode 放大器）",
+    "Pozar, Microwave Engineering, 4th ed., 第 12 章（微波放大器设计）",
+    "Gray, Hurst, Lewis & Meyer, Analysis and Design of Analog Integrated Circuits, 5th ed., 第 3 章"
+  ],
+  "status": "draft"
+}

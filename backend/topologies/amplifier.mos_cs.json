@@ -1,0 +1,260 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "amplifier.mos_cs",
+  "class": "amplifier",
+  "name": "MOSFET 共源放大器",
+  "summary": "RF MOSFET 共源小信号放大器骨架（输入隔直、栅极偏置回地、漏极 RFC 馈电 + 旁路、输出隔直）。",
+  "ports": 2,
+  "tags": [
+    "amplifier",
+    "small-signal",
+    "mos",
+    "mosfet",
+    "fet3",
+    "biased",
+    "common-source",
+    "5-element-or-more"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "CDC1",
+        "kind": "C",
+        "role": "dc_block",
+        "nodes": [
+          "P1",
+          "ng"
+        ],
+        "params": {
+          "C": 1e-09
+        }
+      },
+      {
+        "id": "RG",
+        "kind": "R",
+        "role": "gate_bias_return",
+        "nodes": [
+          "ng",
+          "0"
+        ],
+        "params": {
+          "R": 1000000.0
+        }
+      },
+      {
+        "id": "Q1",
+        "kind": "FET3",
+        "role": "device",
+        "nodes": [
+          "ng",
+          "nd",
+          "0"
+        ],
+        "params": {
+          "gm": {
+            "var": "gm"
+          },
+          "gds": {
+            "var": "gds"
+          },
+          "cgs": {
+            "var": "cgs"
+          },
+          "cgd": {
+            "var": "cgd"
+          },
+          "cds": {
+            "var": "cds"
+          },
+          "tau": 2e-12
+        }
+      },
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "drain_feed",
+        "nodes": [
+          "nd",
+          "nvdd"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      },
+      {
+        "id": "C2",
+        "kind": "C",
+        "role": "vdd_bypass",
+        "nodes": [
+          "nvdd",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C2"
+          }
+        }
+      },
+      {
+        "id": "CDC2",
+        "kind": "C",
+        "role": "dc_block",
+        "nodes": [
+          "nd",
+          "P2"
+        ],
+        "params": {
+          "C": 1e-09
+        }
+      }
+    ]
+  },
+  "variables": {
+    "gm": {
+      "unit": "mS",
+      "min": 1,
+      "max": 500,
+      "default": 35,
+      "role": "device_transconductance",
+      "log": true
+    },
+    "gds": {
+      "unit": "uS",
+      "min": 10,
+      "max": 20000,
+      "default": 1500,
+      "role": "device_output_conductance",
+      "log": true
+    },
+    "cgs": {
+      "unit": "pF",
+      "min": 0.01,
+      "max": 50,
+      "default": 0.15,
+      "role": "device_capacitance",
+      "log": true
+    },
+    "cgd": {
+      "unit": "pF",
+      "min": 0.005,
+      "max": 20,
+      "default": 0.03,
+      "role": "device_capacitance",
+      "log": true
+    },
+    "cds": {
+      "unit": "pF",
+      "min": 0.005,
+      "max": 20,
+      "default": 0.05,
+      "role": "device_capacitance",
+      "log": true
+    },
+    "L1": {
+      "unit": "nH",
+      "min": 1,
+      "max": 100000,
+      "default": 39,
+      "role": "isolation",
+      "snap": "E12",
+      "log": true
+    },
+    "C2": {
+      "unit": "pF",
+      "min": 1,
+      "max": 100000,
+      "default": 100,
+      "role": "bypass",
+      "snap": "E12",
+      "log": true
+    }
+  },
+  "seeds": [],
+  "behavior": {
+    "dc_path": "blocked",
+    "hf_path": "blocked",
+    "checks": [],
+    "notes": "线性小信号模型：RF MOSFET 用固定偏置点下的 FET3 小信号参数（gm/gds/cgs/cgd/cds/tau）近似，直流偏置用理想 RFC 馈电 + 旁路电容表达；噪声、非线性、体效应与沟道热噪声需回 ADS 用 PDK BSIM4/PSP 器件模型核实。\nMOSFET 共源：栅极高阻容性输入（Cgs 极小、fT 高达数十 GHz）、漏极输出、源极接地。相比 JFET，短沟道 MOSFET 的 gds 更大（ro ≈ 1/gds 偏低），输出端受沟道长度调制影响明显；栅漏交叠电容 Cgd 产生密勒效应并影响稳定性，RF LNA 常在源极串联小电感做感性源极负反馈以同时实现 50 Ω 实部输入匹配与噪声优化。（hf_path 为占位：有源条目高频响应非单调，不做端点分类核对。）"
+  },
+  "guards": [
+    {
+      "rule": "dc_path_continuity",
+      "elements": [
+        "CDC1",
+        "L1"
+      ]
+    },
+    {
+      "rule": "stability_k_gt_1",
+      "elements": [
+        "Q1"
+      ]
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "CDC1",
+        "master": "ads_rflib:C",
+        "params": {}
+      },
+      {
+        "name": "RG",
+        "master": "ads_rflib:R",
+        "params": {}
+      },
+      {
+        "name": "Q1",
+        "master": "ads_rflib:FET",
+        "params": {},
+        "note": "小信号占位：快评用 FET3 等效 RF MOSFET；ADS 签核建图时替换为实际工艺 PDK 的 RF NMOS（如 BSIM4/MOSFET_NMOS）并补齐栅/漏直流偏置。"
+      },
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {}
+      },
+      {
+        "name": "C2",
+        "master": "ads_rflib:C",
+        "params": {}
+      },
+      {
+        "name": "CDC2",
+        "master": "ads_rflib:C",
+        "params": {}
+      }
+    ],
+    "ports": "TermG",
+    "note": "RF MOSFET 骨架：快评使用 FET3 小信号等效模型；在 ADS 建图阶段应优先使用工艺 PDK 提供的 RF NMOS 模型替换 Q1，并核实直流工作点与稳定性。"
+  },
+  "sources": [
+    "Razavi, RF Microelectronics, 2nd ed., 第 5 章（低噪声放大器）",
+    "Lee, The Design of CMOS Radio-Frequency Integrated Circuits, 2nd ed., 第 12 章",
+    "device_models.intrinsic_y3（FET3 小信号模型来源）"
+  ],
+  "status": "draft"
+}

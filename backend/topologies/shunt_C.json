@@ -1,0 +1,148 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "shunt_C",
+  "class": "section",
+  "name": "并联接地电容",
+  "summary": "电容接地并联在通路上：直流开路、高频把节点对地短路，是一阶低通节，也用作旁路与去耦。",
+  "ports": 2,
+  "tags": [
+    "shunt",
+    "capacitor",
+    "lowpass",
+    "lossless",
+    "bypass",
+    "lumped",
+    "1-element"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "W1",
+        "kind": "R",
+        "role": "through",
+        "nodes": [
+          "P1",
+          "P2"
+        ],
+        "params": {
+          "R": "1 mOhm"
+        }
+      },
+      {
+        "id": "C1",
+        "kind": "C",
+        "role": "shunt",
+        "nodes": [
+          "P2",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C1"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "C1": {
+      "unit": "pF",
+      "min": 0.01,
+      "max": 100000,
+      "log": true,
+      "default": 10,
+      "snap": "E12",
+      "role": "shunt_reactance"
+    }
+  },
+  "seeds": [
+    {
+      "id": "f0",
+      "when": [
+        "f0",
+        "Z0"
+      ],
+      "assign": {
+        "C1": "1/(2*pi*f0*Z0)"
+      },
+      "note": "特征频率 f0 处容抗等于系统阻抗 Z0（归一化原型 g=1 的缩放 C = g/(ω0·Z0)）；此时 |S21| = 2/√5 ≈ 0.894（−0.97 dB）。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "through",
+    "hf_path": "shunt_short",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "through"
+      },
+      {
+        "type": "hf_path",
+        "value": "shunt_short"
+      },
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 0
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": -20
+      },
+      {
+        "type": "s21_max_db",
+        "f_low": "2 GHz",
+        "f_high": "1 THz",
+        "value": -9.4
+      },
+      {
+        "type": "phase_trend",
+        "expected": "lag",
+        "band": "mid"
+      }
+    ],
+    "notes": "机理：并联阻抗 Z = 1/(jωC)。两端各接 Z0 时 S21 = 1/(1 + jωτ)，τ = Z0·C/2；S11 = −jωZ0C/(2 + jωZ0C)。直流容抗无穷大，直通；高频容抗趋零，输入被对地短路（S11→−1）。低频侧渐近 0 dB/dec，高频侧 −20 dB/dec。相位：S21 从 0° 滞后到 −90°（一阶滞后，低频群时延 ≈ Z0·C/2）。对前后级：带内需要 1/(ωC) ≫ Z0/2 才不旁路信号；隔断直流，不给节点提供偏置通路。典型用途：低通/匹配节的并联臂、电源去耦与旁路、L 型匹配的并联元件。灵敏度：转折频率 ∝ 1/C（对数灵敏度 −1）。"
+  },
+  "guards": [
+    {
+      "rule": "shunt_high_impedance_in_band",
+      "elements": [
+        "C1"
+      ],
+      "unless": "lowpass_intended"
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "C1",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C1 pF"
+        }
+      }
+    ],
+    "ports": "TermG",
+    "note": "W1 是把 P1 与并联节点 P2 相连的理想导线（IR 里用 1 mΩ 电阻表达），建图时直接连线。"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 8 章（微波滤波器：低通原型与缩放）"
+  ],
+  "status": "draft"
+}

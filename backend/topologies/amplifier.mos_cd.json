@@ -1,0 +1,289 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "amplifier.mos_cd",
+  "class": "amplifier",
+  "name": "MOSFET 共漏放大器（源极跟随器）",
+  "summary": "RF MOSFET 共漏（源极跟随器）小信号缓冲级骨架（栅极高阻输入、漏极 RFC 馈电、源极低阻输出）。",
+  "ports": 2,
+  "tags": [
+    "amplifier",
+    "small-signal",
+    "mos",
+    "mosfet",
+    "fet3",
+    "biased",
+    "common-drain",
+    "buffer",
+    "5-element-or-more"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "CDC1",
+        "kind": "C",
+        "role": "dc_block",
+        "nodes": [
+          "P1",
+          "ng"
+        ],
+        "params": {
+          "C": 1e-09
+        }
+      },
+      {
+        "id": "RG",
+        "kind": "R",
+        "role": "gate_bias_return",
+        "nodes": [
+          "ng",
+          "0"
+        ],
+        "params": {
+          "R": 1000000.0
+        }
+      },
+      {
+        "id": "Q1",
+        "kind": "FET3",
+        "role": "device",
+        "nodes": [
+          "ng",
+          "nd",
+          "ns"
+        ],
+        "params": {
+          "gm": {
+            "var": "gm"
+          },
+          "gds": {
+            "var": "gds"
+          },
+          "cgs": {
+            "var": "cgs"
+          },
+          "cgd": {
+            "var": "cgd"
+          },
+          "cds": {
+            "var": "cds"
+          },
+          "tau": 2e-12
+        }
+      },
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "drain_feed",
+        "nodes": [
+          "nd",
+          "nvdd"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      },
+      {
+        "id": "C2",
+        "kind": "C",
+        "role": "vdd_bypass",
+        "nodes": [
+          "nvdd",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C2"
+          }
+        }
+      },
+      {
+        "id": "RS",
+        "kind": "R",
+        "role": "source_bias",
+        "nodes": [
+          "ns",
+          "0"
+        ],
+        "params": {
+          "R": {
+            "var": "RS"
+          }
+        }
+      },
+      {
+        "id": "CDC2",
+        "kind": "C",
+        "role": "dc_block",
+        "nodes": [
+          "ns",
+          "P2"
+        ],
+        "params": {
+          "C": 1e-09
+        }
+      }
+    ]
+  },
+  "variables": {
+    "gm": {
+      "unit": "mS",
+      "min": 1,
+      "max": 500,
+      "default": 25,
+      "role": "device_transconductance",
+      "log": true
+    },
+    "gds": {
+      "unit": "uS",
+      "min": 10,
+      "max": 20000,
+      "default": 1000,
+      "role": "device_output_conductance",
+      "log": true
+    },
+    "cgs": {
+      "unit": "pF",
+      "min": 0.01,
+      "max": 50,
+      "default": 0.15,
+      "role": "device_capacitance",
+      "log": true
+    },
+    "cgd": {
+      "unit": "pF",
+      "min": 0.005,
+      "max": 20,
+      "default": 0.03,
+      "role": "device_capacitance",
+      "log": true
+    },
+    "cds": {
+      "unit": "pF",
+      "min": 0.005,
+      "max": 20,
+      "default": 0.05,
+      "role": "device_capacitance",
+      "log": true
+    },
+    "L1": {
+      "unit": "nH",
+      "min": 1,
+      "max": 100000,
+      "default": 39,
+      "role": "isolation",
+      "snap": "E12",
+      "log": true
+    },
+    "C2": {
+      "unit": "pF",
+      "min": 1,
+      "max": 100000,
+      "default": 100,
+      "role": "bypass",
+      "snap": "E12",
+      "log": true
+    },
+    "RS": {
+      "unit": "Ohm",
+      "min": 10,
+      "max": 100000,
+      "default": 200,
+      "role": "source_bias",
+      "snap": "E12",
+      "log": true
+    }
+  },
+  "seeds": [],
+  "behavior": {
+    "dc_path": "blocked",
+    "hf_path": "blocked",
+    "checks": [],
+    "notes": "线性小信号模型：RF MOSFET 用固定偏置点下的 FET3 小信号参数近似，不含体效应（实际衬底效应 gmb 会略微压低电压增益并拉低输出阻抗）；直流工作点与稳定性需回 ADS 用 PDK 器件模型核实。\nMOSFET 共漏（源极跟随器）：栅极高阻输入、源极低阻输出（Rout ≈ 1/gm ≈ 40 Ω）、电压增益略小于 1（Av ≈ gm·ZL/(1 + gm·ZL)），用于宽带 50 Ω 驱动缓冲、VCO 输出隔离与级间阻抗变换。注意：源极接容性负载时 Cgs 与容性负载相互作用可能在高频率使栅极呈现负阻（潜在振荡），需关注稳定因子 K。（hf_path 为占位：有源条目高频响应非单调，不做端点分类核对。）"
+  },
+  "guards": [
+    {
+      "rule": "dc_path_continuity",
+      "elements": [
+        "CDC1",
+        "L1"
+      ]
+    },
+    {
+      "rule": "stability_k_gt_1",
+      "elements": [
+        "Q1"
+      ]
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "CDC1",
+        "master": "ads_rflib:C",
+        "params": {}
+      },
+      {
+        "name": "RG",
+        "master": "ads_rflib:R",
+        "params": {}
+      },
+      {
+        "name": "Q1",
+        "master": "ads_rflib:FET",
+        "params": {},
+        "note": "小信号占位：快评用 FET3 等效 RF MOSFET；ADS 签核建图时替换为工艺 PDK 的 RF NMOS 模型。"
+      },
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {}
+      },
+      {
+        "name": "C2",
+        "master": "ads_rflib:C",
+        "params": {}
+      },
+      {
+        "name": "RS",
+        "master": "ads_rflib:R",
+        "params": {}
+      },
+      {
+        "name": "CDC2",
+        "master": "ads_rflib:C",
+        "params": {}
+      }
+    ],
+    "ports": "TermG",
+    "note": "RF MOSFET 源极跟随器骨架：建图时替换 Q1 为实际 RF NMOS 模型，源极负载 RS 可替换为电流镜/恒流源以提高摆幅。"
+  },
+  "sources": [
+    "Razavi, Design of Analog CMOS Integrated Circuits, 2nd ed., 第 3 章（源极跟随器）",
+    "Razavi, RF Microelectronics, 2nd ed., 第 5 章",
+    "device_models.intrinsic_y3（FET3 小信号模型来源）"
+  ],
+  "status": "draft"
+}

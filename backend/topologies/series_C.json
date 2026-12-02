@@ -1,0 +1,134 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "series_C",
+  "class": "section",
+  "name": "串联电容",
+  "summary": "单个电容串在 P1–P2 通路里：直流隔断，高频导通，是一阶高通节。",
+  "ports": 2,
+  "tags": [
+    "series",
+    "capacitor",
+    "highpass",
+    "lossless",
+    "lumped",
+    "1-element"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "C1",
+        "kind": "C",
+        "role": "series",
+        "nodes": [
+          "P1",
+          "P2"
+        ],
+        "params": {
+          "C": {
+            "var": "C1"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "C1": {
+      "unit": "pF",
+      "min": 0.01,
+      "max": 100000,
+      "log": true,
+      "default": 10,
+      "snap": "E12",
+      "role": "series_reactance"
+    }
+  },
+  "seeds": [
+    {
+      "id": "f0",
+      "when": [
+        "f0",
+        "Z0"
+      ],
+      "assign": {
+        "C1": "1/(2*pi*f0*Z0)"
+      },
+      "note": "特征频率 f0 处容抗等于系统阻抗 Z0（归一化原型 g=1 的缩放 C = g/(ω0·Z0)）；此时 |S21| = 2/√5 ≈ 0.894（−0.97 dB）。要做近乎透明的隔直/耦合请用 dc_block 的 bypass_rule。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "blocked",
+    "hf_path": "through",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "blocked"
+      },
+      {
+        "type": "hf_path",
+        "value": "through"
+      },
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 20
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": 0
+      },
+      {
+        "type": "s11_max_db",
+        "f_low": "2 GHz",
+        "f_high": "1 THz",
+        "value": -19.9
+      },
+      {
+        "type": "phase_trend",
+        "expected": "lag",
+        "band": "low"
+      }
+    ],
+    "notes": "机理：串联阻抗 Z = 1/(jωC)。两端各接 Z0 时 S21 = 2Z0/(2Z0 + 1/(jωC)) = jωτ/(1 + jωτ)，τ = 2Z0·C；S11 = 1/(1 + jωτ)。直流容抗无穷大，输入呈开路（S11→+1）；高频容抗趋零，直通。低频侧渐近 +20 dB/dec（幅度随频率上升），高频侧 0 dB/dec。相位：S21 相位从 +90° 超前回到 0°（一阶超前）。对前后级：需要 |Xc| ≪ 2Z0 才不引入损耗与相移；隔断直流，前后级偏置互不影响。典型用途：高通/匹配节的串联臂、级间耦合、隔直。灵敏度：转折频率 ∝ 1/C（对数灵敏度 −1）。"
+  },
+  "guards": [
+    {
+      "rule": "series_low_impedance_in_band",
+      "elements": [
+        "C1"
+      ],
+      "unless": "highpass_intended"
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "C1",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C1 pF"
+        }
+      }
+    ],
+    "ports": "TermG"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 8 章（微波滤波器：低通原型到高通的变换）"
+  ],
+  "status": "draft"
+}

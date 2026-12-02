@@ -1,0 +1,61 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "lc_series_series",
+  "class": "section",
+  "name": "串联谐振 LC 串入通路（带通节）",
+  "summary": "L 与 C 串联后接在 P1–P2 通路里：只在谐振频率附近导通，直流与高频都被隔断，兼作隔直。",
+  "ports": 2,
+  "tags": ["series", "bandpass", "resonator", "coupling", "lossless", "lumped", "2-element"],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {"num": 1, "node": "P1", "z0": 50.0},
+      {"num": 2, "node": "P2", "z0": 50.0}
+    ],
+    "elements": [
+      {"id": "L1", "kind": "L", "role": "resonator", "nodes": ["P1", "n1"], "params": {"L": {"var": "L1"}}},
+      {"id": "C1", "kind": "C", "role": "resonator", "nodes": ["n1", "P2"], "params": {"C": {"var": "C1"}}}
+    ]
+  },
+  "variables": {
+    "L1": {"unit": "nH", "min": 0.1, "max": 1000, "log": true, "default": 10, "snap": "E12", "role": "resonator"},
+    "C1": {"unit": "pF", "min": 0.05, "max": 1000, "log": true, "default": 2.7, "snap": "E12", "role": "resonator"}
+  },
+  "seeds": [
+    {
+      "id": "f0",
+      "when": ["f0", "Zch"],
+      "assign": {"L1": "Zch/(2*pi*f0)", "C1": "1/(2*pi*f0*Zch)"},
+      "note": "由目标中心频率 f0 与选定的谐振阻抗 Zch = √(L/C) 定值。带宽由 Zch 与 2Z0 的比值决定：Zch 越小带宽越宽。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "blocked",
+    "hf_path": "blocked",
+    "checks": [
+      {"type": "dc_path", "value": "blocked"},
+      {"type": "hf_path", "value": "blocked"},
+      {"type": "slope", "side": "low", "db_per_dec": 20},
+      {"type": "slope", "side": "high", "db_per_dec": -20}
+    ],
+    "notes": "机理：串联阻抗 Z = j(ωL1 − 1/(ωC1))，谐振 f0 = 1/(2π√(L1C1)) 处 Z = 0、|S21| = 1（通带峰值）。两端各接 Z0 时 S21 = 2Z0/(2Z0 + Z)。直流被电容隔断（输入呈开路，S11→+1），高频被电感隔断（S11→+1）；低频侧随频率上升以 +20 dB/dec 爬升，高频侧以 −20 dB/dec 滚降。相位：Z 从容性（−∞）变到感性（+∞），S21 相位由 +90° 经 0° 到 −90°。对前后级：偏离谐振时呈串联电抗 |Z| = Zch·|ω/ω0 − ω0/ω|，升到 2Z0 处是 −3 dB 点，带宽正比于 Zch/Z0；谐振点附近对源、负载阻抗的变化敏感。兼作隔直：前后级直流互不影响。典型用途：单谐振器带通节、级间耦合（隔直 + 选频）、与并联谐振槽路级联成更高阶带通滤波器。灵敏度：f0 对 L1、C1 的对数灵敏度均为 −1/2；带宽正比于 Zch，对 L1、C1 的对数灵敏度为 ±1/2。"
+  },
+  "guards": [
+    {"rule": "series_low_impedance_in_band", "elements": ["L1", "C1"], "unless": "bandpass_intended"},
+    {"rule": "self_resonance_above_band", "elements": ["L1"]}
+  ],
+  "ads_build": {
+    "instances": [
+      {"name": "L1", "master": "ads_rflib:L", "params": {"L": "L1 nH"}},
+      {"name": "C1", "master": "ads_rflib:C", "params": {"C": "C1 pF"}}
+    ],
+    "ports": "TermG"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 8 章（微波滤波器：带通变换）",
+    "Pozar, Microwave Engineering, 4th ed., 第 6 章（微波谐振器：串联谐振）"
+  ],
+  "status": "draft"
+}

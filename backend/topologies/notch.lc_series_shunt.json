@@ -1,0 +1,171 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "notch.lc_series_shunt",
+  "class": "notch",
+  "name": "串联 LC 接地陷波",
+  "summary": "串联谐振 LC 接地并联在通路上：谐振频率处支路短路、|S21| 出现深陷波，直流与高频都直通。",
+  "ports": 2,
+  "tags": [
+    "shunt",
+    "notch",
+    "bandstop",
+    "resonator",
+    "lossless",
+    "lumped",
+    "2-element"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "W1",
+        "kind": "R",
+        "role": "through",
+        "nodes": [
+          "P1",
+          "P2"
+        ],
+        "params": {
+          "R": "1 mOhm"
+        }
+      },
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "resonator",
+        "nodes": [
+          "P2",
+          "n1"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      },
+      {
+        "id": "C1",
+        "kind": "C",
+        "role": "resonator",
+        "nodes": [
+          "n1",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C1"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "L1": {
+      "unit": "nH",
+      "min": 0.1,
+      "max": 1000,
+      "log": true,
+      "default": 22,
+      "snap": "E12",
+      "role": "resonator"
+    },
+    "C1": {
+      "unit": "pF",
+      "min": 0.05,
+      "max": 1000,
+      "log": true,
+      "default": 1.2,
+      "snap": "E12",
+      "role": "resonator"
+    }
+  },
+  "seeds": [
+    {
+      "id": "f0",
+      "when": [
+        "f0",
+        "Zch"
+      ],
+      "assign": {
+        "L1": "Zch/(2*pi*f0)",
+        "C1": "1/(2*pi*f0*Zch)"
+      },
+      "note": "由目标陷波频率 f0 与选定的谐振阻抗 Zch = √(L/C) 定值（谐振处 |X_L| = |X_C| = Zch）。Zch 越大陷波越窄、通带插损越小。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "through",
+    "hf_path": "through",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "through"
+      },
+      {
+        "type": "hf_path",
+        "value": "through"
+      },
+      {
+        "type": "notch_at",
+        "expr": "1/(2*pi*sqrt(L1*C1))",
+        "tol_rel": 0.02
+      }
+    ],
+    "notes": "机理：对地支路阻抗 Z = j(ωL1 − 1/(ωC1))，谐振 f0 = 1/(2π√(L1C1)) 处 Z = 0，节点被对地短路，|S21| 出现无限深（理想）的陷波。直流被电容隔断、高频被电感隔断，两端都直通。低频侧支路等效为电容（渐近 +20 dB/dec），高频侧等效为电感（渐近 −20 dB/dec），陷波坐在两者之间。相位：S21 = 2Z/(Z0 + 2Z)，Z 从容性变到感性，谐振两侧 S21 相位快速翻转约 180°。对前后级：偏离 f0 时支路呈有限电抗 |Z| = Zch·|ω/ω0 − ω0/ω|，|Z| 降到 Z0/2 处是 −3 dB 点，陷波宽度正比于 Z0/Zch；Zch 大则陷波窄、通带干净，Zch 小则陷波宽但通带边缘被旁路。典型用途：抑制谐波/镜像/干扰频率，接收前端的选择性陷波，放大器输出端的杂散抑制。灵敏度：f0 对 L1、C1 的对数灵敏度均为 −1/2（元件偏 5% → f0 偏 2.5%）；陷波深度对元件损耗极敏感，理想模型里是无限深。 渐近斜率（远端）：直流侧与高频侧都直通（0 dB/dec）；±20 dB/dec 是陷波两翼在靠近 f0 约一个十倍程内的形状，属于陷波形态而非远端渐近。"
+  },
+  "guards": [
+    {
+      "rule": "shunt_high_impedance_in_band",
+      "elements": [
+        "L1",
+        "C1"
+      ],
+      "unless": "notch_intended"
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {
+          "L": "L1 nH"
+        }
+      },
+      {
+        "name": "C1",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C1 pF"
+        }
+      }
+    ],
+    "ports": "TermG",
+    "note": "W1 是把 P1 与并联节点 P2 相连的理想导线（IR 里用 1 mΩ 电阻表达），建图时直接连线。"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 8 章（微波滤波器：带阻变换）",
+    "Pozar, Microwave Engineering, 4th ed., 第 6 章（微波谐振器：串联与并联谐振）"
+  ],
+  "status": "draft"
+}

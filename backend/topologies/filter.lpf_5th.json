@@ -1,0 +1,278 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "filter.lpf_5th",
+  "class": "filter",
+  "name": "五阶低通滤波器（C-L-C-L-C，巴特沃斯）",
+  "summary": "五阶巴特沃斯低通梯形（并 C1-串 L1-并 C2-串 L2-并 C3）：最平坦通带，直流直通，高频 −100 dB/dec 陡峭阻带抑制。",
+  "ports": 2,
+  "tags": [
+    "filter",
+    "lowpass",
+    "ladder",
+    "butterworth",
+    "lossless",
+    "lumped",
+    "5-element",
+    "5-element-or-more"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "C1",
+        "kind": "C",
+        "role": "shunt",
+        "nodes": [
+          "P1",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C1"
+          }
+        }
+      },
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "series",
+        "nodes": [
+          "P1",
+          "n1"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      },
+      {
+        "id": "C2",
+        "kind": "C",
+        "role": "shunt",
+        "nodes": [
+          "n1",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C2"
+          }
+        }
+      },
+      {
+        "id": "L2",
+        "kind": "L",
+        "role": "series",
+        "nodes": [
+          "n1",
+          "P2"
+        ],
+        "params": {
+          "L": {
+            "var": "L2"
+          }
+        }
+      },
+      {
+        "id": "C3",
+        "kind": "C",
+        "role": "shunt",
+        "nodes": [
+          "P2",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C3"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "C1": {
+      "unit": "pF",
+      "min": 0.05,
+      "max": 1000,
+      "default": 1.97,
+      "role": "shunt_reactance",
+      "snap": "E12",
+      "log": true
+    },
+    "L1": {
+      "unit": "nH",
+      "min": 0.1,
+      "max": 1000,
+      "default": 12.9,
+      "role": "series_reactance",
+      "snap": "E12",
+      "log": true
+    },
+    "C2": {
+      "unit": "pF",
+      "min": 0.05,
+      "max": 1000,
+      "default": 6.37,
+      "role": "shunt_reactance",
+      "snap": "E12",
+      "log": true
+    },
+    "L2": {
+      "unit": "nH",
+      "min": 0.1,
+      "max": 1000,
+      "default": 12.9,
+      "role": "series_reactance",
+      "snap": "E12",
+      "log": true
+    },
+    "C3": {
+      "unit": "pF",
+      "min": 0.05,
+      "max": 1000,
+      "default": 1.97,
+      "role": "shunt_reactance",
+      "snap": "E12",
+      "log": true
+    }
+  },
+  "seeds": [
+    {
+      "id": "butterworth_fc",
+      "when": [
+        "fc",
+        "Z0"
+      ],
+      "assign": {
+        "C1": "0.61803399/(2*pi*fc*Z0)",
+        "L1": "1.61803399*Z0/(2*pi*fc)",
+        "C2": "2.0/(2*pi*fc*Z0)",
+        "L2": "1.61803399*Z0/(2*pi*fc)",
+        "C3": "0.61803399/(2*pi*fc*Z0)"
+      },
+      "note": "五阶巴特沃斯低通原型 g_k = 2·sin((2k−1)π/10) = (0.6180, 1.6180, 2.0000, 1.6180, 0.6180)（C-L-C-L-C 对称 π 形，g1/g3/g5 并联电容、g2/g4 串联电感）：C_k = g_k/(Z0·ωc)，L_k = g_k·Z0/ωc。已数值验证：fc=1 GHz、Z0=50 Ω 时 |S21(fc)| = −3.010 dB、阻带滚降 −100 dB/dec。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "through",
+    "hf_path": "shunt_short",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "through"
+      },
+      {
+        "type": "hf_path",
+        "value": "shunt_short"
+      },
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 0
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": -100
+      },
+      {
+        "type": "phase_trend",
+        "expected": "lag"
+      },
+      {
+        "type": "s21_min_db",
+        "f_low": "8 MHz",
+        "f_high": "300 MHz",
+        "value": -0.1
+      },
+      {
+        "type": "s21_max_db",
+        "f_low": "8 GHz",
+        "f_high": "8 THz",
+        "value": -81.5
+      }
+    ],
+    "notes": "机理：五阶巴特沃斯低通原型按 Z0 与截止频率 fc 精确缩放，对称 C1-L1-C2-L2-C3 梯形结构。直流直通（dc_path=through，低频斜率 0 dB/dec）；高频五个电抗元件各贡献 −20 dB/dec，阻带渐近斜率达 −100 dB/dec 且输入端被 C1 对地短路（hf_path=shunt_short）。相位与群时延：通带内 S21 相位单调滞后（phase_trend=lag），截止频率 fc 处相移 −225°、全频带累计滞后 −450°，截止边缘附近群时延出现巴特沃斯典型峰化。典型用途：高抑制谐波滤波（如功放二次/三次谐波抑制 >30–40 dB）、抗混叠与杂散清理。灵敏度：中间大电容 C2 与两串联电感 L1/L2 对截止边缘影响最大；电感有限 Q 值会抬升通带边缘插损并略微圆滑转角。"
+  },
+  "guards": [
+    {
+      "rule": "shunt_high_impedance_in_band",
+      "elements": [
+        "C1",
+        "C2",
+        "C3"
+      ],
+      "unless": "filter_intended"
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1",
+        "L2",
+        "C1",
+        "C2",
+        "C3"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "C1",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C1 pF"
+        }
+      },
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {
+          "L": "L1 nH"
+        }
+      },
+      {
+        "name": "C2",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C2 pF"
+        }
+      },
+      {
+        "name": "L2",
+        "master": "ads_rflib:L",
+        "params": {
+          "L": "L2 nH"
+        }
+      },
+      {
+        "name": "C3",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C3 pF"
+        }
+      }
+    ],
+    "ports": "TermG"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., §8.3（巴特沃斯低通原型表 8.3 与频率/阻抗缩放）",
+    "Matthaei, Young & Jones, Microwave Filters, Impedance-Matching Networks, and Coupling Structures, 第 4 章"
+  ],
+  "status": "draft"
+}

@@ -1,0 +1,208 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "matching.pi_network",
+  "class": "matching",
+  "name": "π 型匹配（低通：并 C-串 L-并 C）",
+  "summary": "两个并联电容夹一个串联电感的低通 π 网络：比 L 网络多一个自由度（虚拟电阻 Rv），可同时指定有载 Q，用于阻值比大或需要控制带宽的匹配。",
+  "ports": 2,
+  "tags": [
+    "matching",
+    "pi-network",
+    "lowpass",
+    "lossless",
+    "lumped",
+    "3-element"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "C1",
+        "kind": "C",
+        "role": "shunt",
+        "nodes": [
+          "P1",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C1"
+          }
+        }
+      },
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "series",
+        "nodes": [
+          "P1",
+          "P2"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      },
+      {
+        "id": "C2",
+        "kind": "C",
+        "role": "shunt",
+        "nodes": [
+          "P2",
+          "0"
+        ],
+        "params": {
+          "C": {
+            "var": "C2"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "C1": {
+      "unit": "pF",
+      "min": 0.05,
+      "max": 1000,
+      "default": 5.5,
+      "role": "shunt_reactance",
+      "snap": "E12",
+      "log": true
+    },
+    "L1": {
+      "unit": "nH",
+      "min": 0.1,
+      "max": 1000,
+      "default": 9.3,
+      "role": "series_reactance",
+      "snap": "E12",
+      "log": true
+    },
+    "C2": {
+      "unit": "pF",
+      "min": 0.05,
+      "max": 1000,
+      "default": 3.9,
+      "role": "shunt_reactance",
+      "snap": "E12",
+      "log": true
+    }
+  },
+  "seeds": [
+    {
+      "id": "two_l_decomposition",
+      "when": [
+        "Zs",
+        "ZL",
+        "Q",
+        "f0"
+      ],
+      "assign": {
+        "C1": "sqrt(Zs/(min(Zs,ZL)/(1+Q*Q))-1)/(Zs*2*pi*f0)",
+        "L1": "(sqrt(min(Zs,ZL)/(1+Q*Q)*(Zs-min(Zs,ZL)/(1+Q*Q)))+sqrt(min(Zs,ZL)/(1+Q*Q)*(ZL-min(Zs,ZL)/(1+Q*Q))))/(2*pi*f0)",
+        "C2": "sqrt(ZL/(min(Zs,ZL)/(1+Q*Q))-1)/(ZL*2*pi*f0)"
+      },
+      "note": "两段 L 网络背靠背分解，中点虚拟电阻 Rv = min(Zs,ZL)/(1+Q²)（Q 为有载质量因子，越大带宽越窄；Rv < min(Zs,ZL) 由构造保证）。两段串联电感合并成 L1。已数值验证：Zs=50、ZL=120、Rv=12.5（即 Q≈2）、f0=1GHz 时 |S11|≈3e-16。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "through",
+    "hf_path": "shunt_short",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "through"
+      },
+      {
+        "type": "hf_path",
+        "value": "shunt_short"
+      },
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 0
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": -60
+      },
+      {
+        "type": "s21_max_db",
+        "f_low": "7.7 GHz",
+        "f_high": "7 THz",
+        "value": -49.6
+      },
+      {
+        "type": "phase_trend",
+        "expected": "lag",
+        "band": "mid"
+      }
+    ],
+    "notes": "机理：三阶低通梯形（并-串-并），高频渐近 −60 dB/dec（三个电抗元件各贡献一阶）。直流直通（串 L 短路、并 C 不挡通路）。匹配自由度：L 网络只有一个解，π 网络可以先定 Q 再求元件。对前后级：两端都是并联电容，直流工作点可以被两侧共享（比如电源经本网络馈电时 C 是去耦）。典型用途：功率放大器输出匹配（低通兼滤谐波）、天线调谐（Q 可调）。灵敏度：Q 高时元件对频率极敏感，且元件极端值难以实现。"
+  },
+  "guards": [
+    {
+      "rule": "shunt_high_impedance_in_band",
+      "elements": [
+        "C1",
+        "C2"
+      ],
+      "unless": "match_intended"
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1",
+        "C1",
+        "C2"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "C1",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C1 pF"
+        }
+      },
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {
+          "L": "L1 nH"
+        }
+      },
+      {
+        "name": "C2",
+        "master": "ads_rflib:C",
+        "params": {
+          "C": "C2 pF"
+        }
+      }
+    ],
+    "ports": "TermG"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 5 章（阻抗匹配）",
+    "Pozar, Microwave Engineering, 4th ed., §5.4（π/T 网络与虚拟电阻）"
+  ],
+  "status": "draft"
+}

@@ -1,0 +1,147 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "series_L",
+  "class": "section",
+  "name": "串联电感",
+  "summary": "单个电感串在 P1–P2 通路里：直流导通，感抗随频率正比上升，是一阶低通节。",
+  "ports": 2,
+  "tags": [
+    "series",
+    "inductor",
+    "lowpass",
+    "lossless",
+    "lumped",
+    "1-element"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "L1",
+        "kind": "L",
+        "role": "series",
+        "nodes": [
+          "P1",
+          "P2"
+        ],
+        "params": {
+          "L": {
+            "var": "L1"
+          }
+        }
+      }
+    ]
+  },
+  "variables": {
+    "L1": {
+      "unit": "nH",
+      "min": 0.1,
+      "max": 1000,
+      "log": true,
+      "default": 10,
+      "snap": "E12",
+      "role": "series_reactance"
+    }
+  },
+  "seeds": [
+    {
+      "id": "f0",
+      "when": [
+        "f0",
+        "Z0"
+      ],
+      "assign": {
+        "L1": "Z0/(2*pi*f0)"
+      },
+      "note": "特征频率 f0 处感抗等于系统阻抗 Z0（归一化低通原型 g=1 的缩放 L = g·Z0/ω0）；此时 |S21| = 2/√5 ≈ 0.894（−0.97 dB）。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "through",
+    "hf_path": "blocked",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "through"
+      },
+      {
+        "type": "hf_path",
+        "value": "blocked"
+      },
+      {
+        "type": "slope",
+        "side": "low",
+        "db_per_dec": 0
+      },
+      {
+        "type": "slope",
+        "side": "high",
+        "db_per_dec": -20
+      },
+      {
+        "type": "s21_max_db",
+        "f_low": "10 GHz",
+        "f_high": "1 THz",
+        "value": -14.5
+      },
+      {
+        "type": "gd_flatness_ns",
+        "f_low": "200 MHz",
+        "f_high": "2 GHz",
+        "value": 0.065
+      },
+      {
+        "type": "phase_trend",
+        "expected": "lag",
+        "band": "mid"
+      }
+    ],
+    "notes": "机理：串联阻抗 Z = jωL（可带串联电阻 R）。两端各接 Z0 时 S21 = 2Z0/(2Z0 + jωL) = 1/(1 + jωτ)，τ = L/(2Z0)；S11 = jωL/(2Z0 + jωL)。直流 ωL→0 直通；高频感抗正比于频率，输入趋于开路（S11→+1），高频侧渐近 −20 dB/dec，低频侧 0 dB/dec。相位：S21 相位从 0° 滞后到 −90°（一阶滞后，低频群时延 ≈ L/(2Z0)）。对前后级：与源、负载阻抗串联分压，只有 ωL 可与 2Z0 相比时才引入插入损耗；不隔断直流，可顺带传递偏置。典型用途：低通/匹配节的串联臂、L 型匹配的串联元件、给器件馈电的串联电感（与旁路电容组成滤波）。灵敏度：转折频率 ∝ 1/L（对数灵敏度 −1）。"
+  },
+  "guards": [
+    {
+      "rule": "series_low_impedance_in_band",
+      "elements": [
+        "L1"
+      ],
+      "unless": "lowpass_intended"
+    },
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "L1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "L1",
+        "master": "ads_rflib:L",
+        "params": {
+          "L": "L1 nH"
+        }
+      }
+    ],
+    "ports": "TermG"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 5 章（阻抗匹配与调谐）",
+    "Pozar, Microwave Engineering, 4th ed., 第 8 章（微波滤波器：低通原型与缩放）"
+  ],
+  "status": "draft"
+}

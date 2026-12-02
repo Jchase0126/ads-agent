@@ -1,0 +1,134 @@
+{
+  "schema": "ads-agent-topology",
+  "schema_version": "0.1",
+  "id": "matching.quarter_wave",
+  "class": "matching",
+  "name": "四分之一波长变换段",
+  "summary": "特性阻抗 Z0 = sqrt(Zs·ZL)、长度 90° 的传输线：在设计频率处把实数负载变换为 Zs，无集总元件、带宽由阻值比决定。",
+  "ports": 2,
+  "tags": [
+    "matching",
+    "quarter-wave",
+    "transmission-line",
+    "lossless",
+    "distributed",
+    "1-element"
+  ],
+  "circuit": {
+    "schema": "ads-agent-circuit-linear",
+    "schema_version": "0.1",
+    "ports": [
+      {
+        "num": 1,
+        "node": "P1",
+        "z0": 50.0
+      },
+      {
+        "num": 2,
+        "node": "P2",
+        "z0": 50.0
+      }
+    ],
+    "elements": [
+      {
+        "id": "T1",
+        "kind": "TLIN",
+        "role": "transformer",
+        "nodes": [
+          "P1",
+          "P2"
+        ],
+        "params": {
+          "Z0": {
+            "var": "Z0"
+          },
+          "E": 90.0,
+          "F": {
+            "var": "F"
+          },
+          "A": 0.0
+        }
+      }
+    ]
+  },
+  "variables": {
+    "Z0": {
+      "unit": "Ohm",
+      "min": 1,
+      "max": 500,
+      "default": 77.5,
+      "role": "transformer_impedance",
+      "log": true
+    },
+    "F": {
+      "unit": "GHz",
+      "min": 0.1,
+      "max": 100,
+      "default": 1.0,
+      "role": "design_frequency",
+      "log": true
+    }
+  },
+  "seeds": [
+    {
+      "id": "real_loads",
+      "when": [
+        "Zs",
+        "ZL",
+        "f0"
+      ],
+      "assign": {
+        "Z0": "sqrt(Zs*ZL)",
+        "F": "f0"
+      },
+      "note": "实数源/负载的四分之一波长变换：Z_T = sqrt(Zs·ZL)，电长度 90° 在 f0。已数值验证：Zs=50、ZL=120、f0=1GHz 时 |S11|≈1e-16。阻值比大时 Z_T 偏离 50Ω 很远（可实现性受限），可用两段级联或加并联开路线展宽。复数负载先并/串一个电抗把虚部调掉再用本段。"
+    }
+  ],
+  "behavior": {
+    "dc_path": "through",
+    "checks": [
+      {
+        "type": "dc_path",
+        "value": "through"
+      },
+      {
+        "type": "k_min",
+        "value": 0.9
+      },
+      {
+        "type": "phase_trend",
+        "expected": "lead",
+        "band": "high"
+      }
+    ],
+    "notes": "机理：λ/4 线的输入阻抗 Zin = Z_T²/ZL。直流直通（理想传输线直流短路特性为直通）。高频行为是周期性的：电长度每增加 180° 响应重复，所以不声明单调渐近斜率与 hf_path。带宽：阻值比越大带宽越窄（近似 BW ≈ 2·f0·(Γm/(1−Γm))·…，与 |Γm| 允许值有关）。相位：设计频率处恰好 90°。对前后级：需要实数源/负载；虚部要先调掉。典型用途：PA 输出匹配、Wilkinson 功分器支线、阻抗倒置段。实现注意：微带实现时 Z_T 偏离 50Ω 太远会导致线宽极端，注意工艺边界。",
+    "hf_path": "blocked"
+  },
+  "guards": [
+    {
+      "rule": "self_resonance_above_band",
+      "elements": [
+        "T1"
+      ]
+    }
+  ],
+  "ads_build": {
+    "instances": [
+      {
+        "name": "T1",
+        "master": "ads_tlines:MLIN",
+        "params": {
+          "W": "由 Z0 与基板用 LineCalc 换算",
+          "L": "λ/4 由 E 与基板换算"
+        }
+      }
+    ],
+    "ports": "TermG",
+    "note": "ADS 建图时优先 MLIN（宽度/长度按基板换算），理想 TLIN（ads_tlines:TLIN）只用于快速论证；快评引擎里的 TLIN 是理想模型。"
+  },
+  "sources": [
+    "Pozar, Microwave Engineering, 4th ed., 第 5 章（阻抗匹配）",
+    "Pozar, Microwave Engineering, 4th ed., §5.5（四分之一波长变换器）"
+  ],
+  "status": "draft"
+}
