@@ -17,6 +17,11 @@
 "跳过 N 个"，绝不把"跑过的都过了"说成"完整验收通过"。
 每个测试文件有独立超时，单个文件卡住不会拖死整个套件。
 
+文件内部的跳过（tests/_harness.py）默认让该文件判失败；托管 CI 没有 ADS
+解释器，用环境变量 ADS_AGENT_TEST_EXPECT_SKIP=ads 显式放行打了 needs="ads"
+标记的那一类（工作流里声明）。这类文件按通过计，但会在末尾如实列出
+"含已声明的预期跳过（未验证）"。
+
 退出码：0 = 没有失败（跳过不算失败）；1 = 有失败或超时。
 """
 
@@ -32,7 +37,7 @@ CASES = [
     ("models/test_parameter_semantics.py", "参数结构化条件语义绑定 / 表格证据 / semantic_verified", "logic", False),
     ("models/test_datasheet_curves.py", "曲线矩阵组装硬化 / 复核门禁 / 幅相配对", "logic", False),
     ("models/test_device_library.py", "器件模型库：身份分层 / 原子发布 / 检索 / 导入 / 放置 / 版本去重", "logic", False),
-    ("core/test_harness_zero_guard.py", "测试运行器：零执行不得计为通过", "logic", False),
+    ("core/test_harness_zero_guard.py", "测试运行器：零执行不得计为通过 / 预期跳过须显式声明", "logic", False),
     ("models/test_component_symbol.py", "器件封装：层次引脚锚点 / symbol API 契约", "logic", False),
     ("models/test_pdf_modeling.py", "PDF 资产 / 曲线记录 / 有源建模 / 验证分账与负例", "logic", False),
     # 2026-10-14 A 阶段：仿真来源绑定（必须真跑；缺 numpy/scipy 会跳过，
@@ -210,6 +215,7 @@ def main() -> int:
     print("=" * 72)
 
     failed, skipped, timed_out, passed = [], [], [], []
+    expected_skips = []      # 含"已声明的预期跳过"的文件：放行，但那些用例没执行
     for filename, label, layer, needs_pyside in cases:
         path = os.path.join(HERE, filename)
         child_env = dict(os.environ)
@@ -229,6 +235,8 @@ def main() -> int:
             print(f"  超时  {filename:<28} 超过 {DEFAULT_TIMEOUT_S}s，按失败计")
             timed_out.append(filename)
             continue
+        if "已声明预期" in text:
+            expected_skips.append(filename)
 
         # 无 PySide6 时按"跳过"处理（未执行，不计入失败）：
         #   * 多数 qt 文件用 sys.exit(2) 守护 → rc==2 且文案含 PySide6；
@@ -274,6 +282,10 @@ def main() -> int:
         # 跳过必须如实列出：这部分**没有执行**，不能宣称完整验收
         print(f"注意: 有 {len(skipped)} 个文件因缺 PySide6 跳过，"
               f"未执行（用带 PySide6 的解释器运行可补齐）: {', '.join(skipped)}")
+    if expected_skips:
+        # 同理：被显式放行的预期跳过也没有执行，不能并进"完整通过"
+        print(f"注意: {len(expected_skips)} 个文件含已声明的预期跳过"
+              f"（未验证，不计入通过）: {', '.join(expected_skips)}")
     return 0
 
 

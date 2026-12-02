@@ -5,11 +5,15 @@
 ## 开发环境
 
 - Windows、Python 3.12 或 ADS 2027 自带 Python。
-- UI 离线测试需要 PySide6；实际运行使用 ADS 自带组件。
+- 离线测试依赖：UI 测试需要 PySide6（实际运行使用 ADS 自带组件）；`numpy` / `scipy`
+  （计算子进程、器件模型拟合）与 `pymupdf`（PDF 手册真实样本）缺了会让相关用例跳过，
+  而测试骨架把"有跳过的文件"判为失败。
+- 需要 ADS 2027 自带解释器的个别用例在没有 ADS 的机器上只能跳过；只有托管 CI
+  （GitHub runner）用 `ADS_AGENT_TEST_EXPECT_SKIP=ads` 显式放行，本机默认仍判失败。
 - ADS 数据库、建图和仿真验收需要已授权的 ADS 2027。
 
 ```powershell
-python -m pip install PySide6==6.8.3
+python -m pip install PySide6==6.8.3 numpy scipy pymupdf
 python tests/run_tests.py
 python tools/build_release.py
 ```

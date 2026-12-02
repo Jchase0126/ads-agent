@@ -14,6 +14,8 @@ jobs:
     env:
       PYTHONUTF8: '1'
       QT_QPA_PLATFORM: offscreen
+      # 与 ci.yml 同口径：只放行"托管 runner 没有 ADS 解释器"这一类预期跳过。
+      ADS_AGENT_TEST_EXPECT_SKIP: ads
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,7 +27,7 @@ jobs:
         run: |
           python -c "import os, sys; sys.path.insert(0, 'backend'); import paths; assert os.environ['RELEASE_TAG'] == 'v' + paths.PLUGIN_VERSION, 'Tag does not match PLUGIN_VERSION'"
       - name: Install test dependencies
-        run: python -m pip install PySide6==6.8.3 numpy
+        run: python -m pip install PySide6==6.8.3 numpy scipy pymupdf
       - name: Run offline regression tests
         run: python tests/run_tests.py
       - name: Build distribution and checksum

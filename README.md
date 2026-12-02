@@ -143,13 +143,18 @@ config.example.ini     不带密钥的配置模板
 ## 开发与验证
 
 ```powershell
-python -m pip install PySide6==6.8.3
+python -m pip install PySide6==6.8.3 numpy scipy pymupdf
 python tests/run_tests.py
 python tools/build_release.py
 ```
 
 Python 3.12 和 3.14 用于 GitHub 离线 CI，UI 测试使用 offscreen 模式。
 测试构建不需要 ADS，但真实建图、仿真和插件生命周期需要本地 ADS 实机验收。
+离线回归要求依赖装齐：`numpy` / `scipy`（计算子进程与器件模型拟合）、
+`pymupdf`（PDF 手册真实样本）缺失时相关用例会跳过，而**有任何跳过的测试文件
+按失败计**，不会报"全部通过"。唯一例外是需要 ADS 2027 自带解释器的用例：
+GitHub 托管 runner 上没有 ADS，工作流用 `ADS_AGENT_TEST_EXPECT_SKIP=ads`
+显式放行这一类（结果里仍写明"跳过、未验证"）；本机没装 ADS 时该项照旧判失败。
 新增运行模块需同步 `release_manifest.py`；不要提交真实配置、会话、日志或仿真产物。
 
 ## 版本发布

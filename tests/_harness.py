@@ -111,6 +111,24 @@ atexit.register(_cleanup_user_data)
 class Skip(Exception):
     """环境不满足（例如缺 PySide6）——不算失败。"""
 
+    #: 这项跳过"缺的是什么"（例如 ``"ads"``）。只有被环境变量
+    #: ADS_AGENT_TEST_EXPECT_SKIP 显式点名的类别才允许放行；没打标记的
+    #: 跳过照旧让整个文件判失败。
+    needs = ""
+
+
+def expected_skip_kinds() -> set:
+    """ADS_AGENT_TEST_EXPECT_SKIP 里点名的"允许跳过"类别（逗号分隔）。
+
+    默认为空 = 任何跳过都让文件判失败（开发机口径不变）。只有明确知道
+    某类环境不可能具备的托管 CI 才声明，例如 GitHub runner 上没有 ADS：
+    ``ADS_AGENT_TEST_EXPECT_SKIP=ads``。放行范围只限 ``needs=`` 打了该标记
+    的跳过；缺 numpy / 缺 PySide6 这类没打标记的跳过不在其列，照样判失败
+    —— 缺依赖该修依赖，不该被这个开关盖住。
+    """
+    raw = os.environ.get("ADS_AGENT_TEST_EXPECT_SKIP", "")
+    return {t.strip() for t in raw.split(",") if t.strip()}
+
 
 def ok(cond, msg="") -> None:
     if not cond:
@@ -153,8 +171,10 @@ def raises(exc_type, fn, msg="") -> Exception:
     raise AssertionError(f"{msg or '期望抛出异常'}: {exc_type.__name__}，但没有抛")
 
 
-def skip(reason: str) -> None:
-    raise Skip(reason)
+def skip(reason: str, *, needs: str = "") -> None:
+    exc = Skip(reason)
+    exc.needs = str(needs or "")
+    raise exc
 
 
 def run(namespace: dict, title: str = "") -> int:
@@ -178,13 +198,17 @@ def run(namespace: dict, title: str = "") -> int:
     print(f"{title or '测试'}   共 {len(tests)} 项   Python {sys.version.split()[0]}")
     print("=" * 72)
 
-    skipped: list = []
+    skipped: list = []        # [(用例名, 缺什么), ...]；缺什么为空 = 未打标记
+    allowed = expected_skip_kinds()
     for name, fn in tests:
         try:
             fn()
         except Skip as e:
-            print(f"  SKIP  {name:<{width}}  {e}")
-            skipped.append(name)
+            need = str(getattr(e, "needs", "") or "")
+            expected = bool(need) and need in allowed
+            note = f"（已声明预期：托管环境无 {need}）" if expected else ""
+            print(f"  SKIP  {name:<{width}}  {e}{note}")
+            skipped.append((name, need if expected else ""))
         except Exception as e:  # noqa: BLE001
             print(f"  FAIL  {name:<{width}}  {type(e).__name__}: {e}")
             traceback.print_exc()
@@ -205,7 +229,7 @@ def run(namespace: dict, title: str = "") -> int:
             # 失败与跳过同时出现时，失败清单不能盖掉跳过数：
             # 少跑的用例和跑挂的用例同样是"没被验证"。
             print(f"另有 {len(skipped)} 项跳过（未被验证，不计入通过）:")
-            for n in skipped:
+            for n, _need in skipped:
                 print(f"       - {n}")
         if bg:
             _print_bg_errors(bg)
@@ -224,11 +248,17 @@ def run(namespace: dict, title: str = "") -> int:
         # test_negative_wrong_dataset_provenance 等负例静默跳过后仍打印
         # "28 项全部通过"，让人误以为来源门禁已被回归覆盖。
         print(f"结果: PASS  ({len(PASSED)} 项通过 / 共 {len(tests)} 项；"
-              f"**跳过 {len(skipped)} 项未验证**)")
-        for n in skipped:
+              f"**跳过 {len(skipped)} 项未验证**）")
+        for n, _need in skipped:
             print(f"       跳过 - {n}")
-        print("结论: 有跳过不等于完整验收通过；请补齐依赖后重跑。")
-        return 1
+        if any(not need for n, need in skipped):
+            print("结论: 有跳过不等于完整验收通过；请补齐依赖后重跑。")
+            return 1
+        # 全部跳过都是被 ADS_AGENT_TEST_EXPECT_SKIP 点过名的预期跳过：放行，
+        # 但跳过数照旧写在结果行里，不并进"通过"。
+        print("结论: 跳过项均为已声明的预期跳过（本机不具备该环境），未验证、"
+              "不计入通过。")
+        return 0
     print(f"结果: PASS  ({len(tests)} 项全部通过)")
     return 0
 

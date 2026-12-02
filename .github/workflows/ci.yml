@@ -16,6 +16,12 @@ jobs:
     env:
       PYTHONUTF8: '1'
       QT_QPA_PLATFORM: offscreen
+      # 托管 runner 上没有 ADS，更没有 ADS 2027 自带解释器：
+      # tests/models/test_component_symbol.py 里核对符号 API 签名的那一项
+      # 只能跳过。测试骨架默认"有任何跳过就判失败"（缺依赖的跳过不许被
+      # 盖住），这里只点名放行打了 needs="ads" 标记的这一类；缺 numpy /
+      # scipy / pymupdf 的跳过不在放行范围 —— 下一步把它们装齐。
+      ADS_AGENT_TEST_EXPECT_SKIP: ads
     strategy:
       fail-fast: false
       matrix:
@@ -34,8 +40,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      # scipy：计算子进程的必需依赖（compute_manager 启动前校验）、器件模型
+      #        受约束拟合（device_models）要用 —— 缺了不是"跳过几项"而是
+      #        整套计算管理器 / 仿真来源用例直接失败。
+      # pymupdf：PDF 数据手册解析用例的真实样本（tests/fixtures/）要用。
       - name: Install test dependencies
-        run: python -m pip install PySide6==${{ matrix.pyside-version }} numpy
+        run: python -m pip install PySide6==${{ matrix.pyside-version }} numpy scipy pymupdf
       - name: Run offline regression tests
         run: python tests/run_tests.py
       - name: Build distribution

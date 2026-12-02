@@ -128,7 +128,9 @@ def test_ads_symbol_api_contract_matches_implementation():
     """用 ADS 自带解释器核对符号生成 API 的名字与签名。"""
     python, ads_dir = _ads_python()
     if not python:
-        skip("本机未探测到 ADS 2027 自带解释器（该项需 ADS 安装）")
+        # needs="ads"：托管 CI（GitHub runner）不可能有 ADS 解释器，工作流用
+        # ADS_AGENT_TEST_EXPECT_SKIP=ads 显式点名放行；开发机口径不变（仍判失败）。
+        skip("本机未探测到 ADS 2027 自带解释器（该项需 ADS 安装）", needs="ads")
     import json
     import subprocess
     code = (
