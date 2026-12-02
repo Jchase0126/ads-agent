@@ -86,17 +86,33 @@ FAILED: list = []
 # 所以：没有一个测试显式指定时，一律指到一个进程级临时目录，退出时删掉。
 # 需要自己的目录的测试照旧设置 ADS_AGENT_DATA_DIR，本默认值会被覆盖。
 _TEST_DATA_DIR: str | None = None
+_TEST_CONFIG_PATH: str | None = None
 
 
 def _isolate_user_data() -> None:
-    global _TEST_DATA_DIR
+    global _TEST_DATA_DIR, _TEST_CONFIG_PATH
     if os.environ.get("ADS_AGENT_DATA_DIR"):
         return  # 测试自己指定了位置，尊重它
     _TEST_DATA_DIR = tempfile.mkdtemp(prefix="ads_agent 测试数据 ")
     os.environ["ADS_AGENT_DATA_DIR"] = _TEST_DATA_DIR
+    # 配置文件也要钉在隔离目录里（2026-12-02）。只隔离数据根不够：
+    # paths.config_path() 在"数据根下没有 config.ini"时会**回退到旧位置** ——
+    # 开发检出里就是仓库根那份真实的 config.ini。用例各自新建的临时数据根
+    # 都没有 config.ini，于是读写配置落到了那份所有进程共用的文件上：一个
+    # 测试进程写进去的 models.library_root 被下一个进程读到，库根在进程之间
+    # 串掉（修订按确定的内容哈希被"复用"，复验时却回自己的数据根找曲线 →
+    # CurveError），全量回归随进程顺序偶发翻红，开发检出的旧配置也被改写。
+    # CI 的全新检出没有那份旧配置，所以只有开发机会中招。显式指定
+    # ADS_AGENT_CONFIG 后 config_path() 直接返回它，不再回退；文件本身不必
+    # 存在（不存在 = 读到全默认值，与 CI 一致），用到时由被测代码创建。
+    if not os.environ.get("ADS_AGENT_CONFIG"):
+        _TEST_CONFIG_PATH = os.path.join(_TEST_DATA_DIR, "config.ini")
+        os.environ["ADS_AGENT_CONFIG"] = _TEST_CONFIG_PATH
 
 
 def _cleanup_user_data() -> None:
+    if _TEST_CONFIG_PATH and os.environ.get("ADS_AGENT_CONFIG") == _TEST_CONFIG_PATH:
+        os.environ.pop("ADS_AGENT_CONFIG", None)
     if _TEST_DATA_DIR and os.path.isdir(_TEST_DATA_DIR):
         try:
             shutil.rmtree(_TEST_DATA_DIR)

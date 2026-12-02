@@ -53,13 +53,18 @@ class Workspace:
         os.makedirs(self.data)
         self._old_env = os.environ.get("ADS_AGENT_DATA_DIR")
         self._old_app = os.environ.get("ADS_AGENT_APP_DIR")
+        # 迁移场景里的配置位置只由"数据根 / 旧目录"两个环境变量决定；测试骨架
+        # 默认设的 ADS_AGENT_CONFIG 会让 config_path() 跳过这两者，先摘掉。
+        self._old_cfg = os.environ.get("ADS_AGENT_CONFIG")
         os.environ["ADS_AGENT_DATA_DIR"] = self.data
         os.environ["ADS_AGENT_APP_DIR"] = self.app
+        os.environ.pop("ADS_AGENT_CONFIG", None)
         return self
 
     def __exit__(self, *exc):
         for key, value in (("ADS_AGENT_DATA_DIR", self._old_env),
-                           ("ADS_AGENT_APP_DIR", self._old_app)):
+                           ("ADS_AGENT_APP_DIR", self._old_app),
+                           ("ADS_AGENT_CONFIG", self._old_cfg)):
             if value is None:
                 os.environ.pop(key, None)
             else:

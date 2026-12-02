@@ -16,7 +16,12 @@ BACKEND = add_path("backend")
 
 
 class TempData:
-    """把数据根目录临时指到一个中文+空格的目录里（退出自动还原并删掉）。"""
+    """把数据根目录临时指到一个中文+空格的目录里（退出自动还原并删掉）。
+
+    这些用例断言的是"没有任何覆盖时"配置路径怎么解析，所以进场景时把
+    ``ADS_AGENT_CONFIG`` 显式清掉（测试骨架默认会设它来隔离配置，见
+    tests/_harness.py），退出时还原。
+    """
 
     def __init__(self, extra: str = ""):
         self._dir = tempfile.TemporaryDirectory(prefix="ads agent 测试 ")
@@ -24,7 +29,9 @@ class TempData:
         os.makedirs(self.root, exist_ok=True)
         self._old = os.environ.get("ADS_AGENT_DATA_DIR")
         self._old_app = os.environ.get("ADS_AGENT_APP_DIR")
+        self._old_cfg = os.environ.get("ADS_AGENT_CONFIG")
         os.environ["ADS_AGENT_DATA_DIR"] = self.root
+        os.environ.pop("ADS_AGENT_CONFIG", None)
 
     def __enter__(self):
         return self
@@ -34,6 +41,10 @@ class TempData:
             os.environ.pop("ADS_AGENT_DATA_DIR", None)
         else:
             os.environ["ADS_AGENT_DATA_DIR"] = self._old
+        if self._old_cfg is None:
+            os.environ.pop("ADS_AGENT_CONFIG", None)
+        else:
+            os.environ["ADS_AGENT_CONFIG"] = self._old_cfg
         try:
             self._dir.cleanup()
         except OSError:
