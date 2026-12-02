@@ -50,6 +50,7 @@ Design Kit 元件（``.ael`` / ``.atf``）不把模型文件路径写在实例�
 import hashlib
 import os
 import re
+from collections import deque
 
 # 模型文件后缀：.sNp 的 N 是**任意**端口数（.s8p/.s12p 都算），不是 1~4。
 # 与 backend/model_store.py 的 _TOUCHSTONE_RE 保持同一口径。
@@ -337,13 +338,17 @@ def scan_netlist_files(netlist_text: str) -> list:
     有。两边互为补充，重复的路径会合并（source 记为 both）。
     """
     out: list = []
-    for token in re.findall(r'"([^"\r\n]+)"', str(netlist_text or "")):
+    text = str(netlist_text or "")
+    # Remove whole quoted strings before scanning for bare paths. Scanning a
+    # quoted path twice turns its suffix after a space or bracket into a second file.
+    quoted = re.compile(r'"([^"\r\n]*)"')
+    for match in quoted.finditer(text):
+        token = match.group(1).strip()
         if is_model_file_value(token):
-            out.append(token.strip())
-    # 没加引号的裸路径（网表里也有这种写法）
+            out.append(token)
     for token in re.findall(r"([\w./\\:$~-]+\.(?:s\d+p|ts))\b",
-                            str(netlist_text or ""), re.I):
-        out.append(token.strip())
+                            quoted.sub(" ", text), re.I):
+        out.append(token)
     seen, uniq = set(), []
     for t in out:
         key = t.lower()
@@ -397,11 +402,11 @@ def collect_plan(instances: list, netlist_text: str = "", workspace: str = "",
             rec = declared[key]
             if origin not in rec["origins"]:
                 rec["origins"].append(origin)
-            if inst_name and inst_name not in rec["instances"]:
-                rec["instances"].append(inst_name)
+            if inst_name:
+                rec["instances"][inst_name] = None
             return
         declared[key] = {
-            "raw": norm, "param": param, "instances": [inst_name] if inst_name else [],
+            "raw": norm, "param": param, "instances": {inst_name: None} if inst_name else {},
             "origins": [origin], "master": master, "library": lib,
         }
 
@@ -416,13 +421,13 @@ def collect_plan(instances: list, netlist_text: str = "", workspace: str = "",
     # 2) 层次展开（子图里引用模型是最容易漏的一类：顶层只有一个符号）
     visited: set = set()
     if callable(descend):
-        pending: list = []
+        pending = deque()
         for inst in list(instances or []):
             master = str((inst or {}).get("master") or "")
             if master and master not in ignored_cells:
                 pending.append((master, library, 1))
         while pending:
-            cell, lib, depth = pending.pop(0)
+            cell, lib, depth = pending.popleft()
             if depth > _MAX_DEPTH or len(hierarchy["expanded"]) >= _MAX_SUBDESIGNS:
                 hierarchy["truncated"] = True
                 notes.append(
@@ -472,6 +477,7 @@ def collect_plan(instances: list, netlist_text: str = "", workspace: str = "",
     # 5) 解析成真实路径
     resolved, unresolved = [], []
     for rec in declared.values():
+        rec["instances"] = list(rec["instances"])
         info = resolve_model_path(rec["raw"], workspace, var_table,
                                   extra_roots, rec.get("library") or library)
         entry = {

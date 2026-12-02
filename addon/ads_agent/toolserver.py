@@ -262,10 +262,6 @@ def _redact(text) -> str:
                r"\s*[:=]\s*[\"']?[^\s\"',;}]+",
                lambda m: m.group(1) + "=***", s, flags=re.IGNORECASE)
     return s
-    s = re.sub(r"(Bearer\s+)\S+", r"***", s, flags=re.IGNORECASE)
-    s = re.sub(r"(token|api_key|apikey|authorization|password|secret)\s*[:=]\s*[\"']?[^\s\"',;}]+",
-               r"=***", s, flags=re.IGNORECASE)
-    return s
 
 
 def _load_config() -> configparser.ConfigParser:
@@ -1059,6 +1055,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
 
@@ -1146,21 +1144,23 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", 0))
         except (TypeError, ValueError):
-            length = 0
+            length = -1
+        if length < 0:
+            self.close_connection = True
+            self._json({"error": "Content-Length 不合法"}, 400)
+            return
         if length > 8_000_000:
-            # 超大请求：不读半截复用连接 —— 排空可排的部分后直接断开
-            self._drain_body(limit=1_000_000)
+            # 未读取请求体，拒绝后关闭连接。
             self.close_connection = True
             self._json({"error": f"请求体过大（>{8_000_000} 字节），已拒绝"}, 413)
             return
         try:
             body = json.loads(self.rfile.read(length).decode("utf-8"))
-        except (ValueError, json.JSONDecodeError):
-            self._drain_body()
+        except (ValueError, RecursionError):
+            # 请求体已读完，再读会阻塞或吃掉下一个 keep-alive 请求。
             self._json({"error": "bad request"}, 400)
             return
         if not isinstance(body, dict):
-            self._drain_body()
             self._json({"error": "request body must be a JSON object"}, 400)
             return
 
@@ -1175,13 +1175,13 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         name = str(body.get("name", ""))
-        args = body.get("args") or {}
+        args = body.get("args", {})
         if not isinstance(args, dict):
             self._json({"error": "args 必须是对象"}, 400)
             return
         try:
             timeout = float(body.get("timeout") or 600)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             self._json({"error": "timeout 必须是数字"}, 400)
             return
         if not (0 < timeout <= 7200):

@@ -36,6 +36,7 @@ API surface verified against ADS 2027 (650) bundled docs/examples:
 from __future__ import annotations
 
 import datetime
+import hashlib
 import importlib
 import math
 import os
@@ -832,6 +833,55 @@ def _create_refusal(reason: str, path: str = "", current: str = "",
     return out
 
 
+def _ws_library_dir(target: str, library: str) -> str:
+    """工作区 target 下待创建库目录的路径（de.create_new_library 的 library_path）。
+
+    SDK 语义（实机 T2 验证）：library_path 是**待创建库目录**的路径，必须不存在，
+    SDK 会在其下建库。绝不能把工作区路径本身传进去——必炸
+    "Library path ... already exists"，且该失败只附加 note 不阻塞，
+    下游 build_schematic 再以误导性的 "The library is not open" 失败。
+    """
+    return os.path.join(target, library)
+
+
+def _lib_defs_has_library(text: str, library: str) -> bool:
+    """lib.defs 文本里是否已登记同名库（DEFINE <名> <路径> 行）。"""
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0].upper() == "DEFINE" and parts[1] == library:
+            return True
+    return False
+
+
+def _register_library_in_lib_defs(target: str, library: str) -> str:
+    """把 `DEFINE <library> <library>` 追加进 <target>/lib.defs（R7）。
+
+    实机 T6a 证据：de.create_new_library 只在会话内建+开库，从不写 lib.defs
+    ——工作区不自描述，跨会话即丢库（重启+open_workspace 后 acc_lib 不在
+    libraries，design_fingerprint 报误导性的 "The library is not open"）。
+    lib.defs 追加 DEFINE 行后重启可挂载（lead 已在隔离工程实证）。
+
+    返回：""=本次新追加；"exists"=已有同名 DEFINE（幂等跳过）；
+    "failed: <原因>"=读写失败（调用方只附 note 不阻塞）。只追加不改写，
+    保护既有内容；旧文件末行无换行时先补一个换行再追加。
+    """
+    path = os.path.join(target, "lib.defs")
+    try:
+        text = ""
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        if _lib_defs_has_library(text, library):
+            return "exists"
+        with open(path, "a", encoding="utf-8") as fh:
+            if text and not text.endswith("\n"):
+                fh.write("\n")
+            fh.write(f"DEFINE {library} {library}\n")
+        return ""
+    except OSError as e:
+        return f"failed: {type(e).__name__}: {e}"
+
+
 def create_workspace(args: dict, ctx=None) -> dict:
     """新建一个 ADS 工作区并按需立即打开（契约 1.2）。
 
@@ -920,15 +970,29 @@ def create_workspace(args: dict, ctx=None) -> dict:
 
     library_created = ""
     if library:
+        lib_path = _ws_library_dir(target, library)
         maker = getattr(de, "create_new_library", None)
         if not callable(maker):
-            notes.append("当前 ADS 没有 de.create_new_library，库未创建")
+            notes.append(f"当前 ADS 没有 de.create_new_library，库未创建；尝试路径: {lib_path}")
         else:
             try:
-                maker(library, target)
+                # SDK 的 library_path 是待创建库目录（必须不存在），不是工作区路径；
+                # 传工作区路径会 already exists，见 _ws_library_dir 的说明。
+                maker(library, lib_path)
                 library_created = library
+                # R7（实机 T6a）：SDK 只在会话内建+开库，不写 lib.defs，跨会话
+                # 即丢库。往 <工作区>/lib.defs 追加 DEFINE 行让工作区自描述
+                # （幂等，已有同名 DEFINE 跳过）；失败只附 note 不阻塞。
+                reg = _register_library_in_lib_defs(target, library)
+                if reg == "":
+                    notes.append(f"已登记 lib.defs（DEFINE {library} {library}，"
+                                 "跨会话可挂载）")
+                elif reg == "exists":
+                    notes.append(f"lib.defs 已有 {library} 的 DEFINE，跳过登记（幂等）")
+                else:
+                    notes.append(f"lib.defs 登记失败（不阻塞；库仅本会话有效）: {reg}")
             except Exception as e:  # noqa: BLE001
-                notes.append(f"库 {library} 创建失败: {type(e).__name__}: {e}")
+                notes.append(f"库 {library} 创建失败: {type(e).__name__}: {e}；尝试路径: {lib_path}")
 
     workspace_open = False
     if open_flag:
@@ -1153,12 +1217,12 @@ def _design_audit(design) -> dict:
         return {"n_instances": 0, "error": f"{type(e).__name__}: {e}"}
 
     controllers, ports, others = [], [], []
-    names = []
+    entries = []
     subst_refs = []
     for inst in insts:
         entry = {"name": _inst_name(inst), "master": _inst_master(inst)}
         name, master = entry["name"], entry["master"]
-        names.append(name)
+        entries.append(entry)
         if master in _SIM_CONTROLLERS:
             controllers.append(entry)
         elif master in _PORT_CELLS:
@@ -1173,7 +1237,7 @@ def _design_audit(design) -> dict:
         except Exception:  # noqa: BLE001
             continue
 
-    name_set = set(names)
+    name_set = {entry["name"] for entry in entries}
     broken_subst = []
     for iname, master, raw in subst_refs:
         ref = _unquote(raw)
@@ -1184,12 +1248,12 @@ def _design_audit(design) -> dict:
 
     # 网络连通：引脚 -> 网络；没有网络的引脚是悬空引脚
     pin_nets = {}
-    net_members = {}      # 网络名 -> [(实例名, 主控, 引脚标签), ...]
+    grounded_nets = set()
     floating = []
     shorted_ports = []
     term_pin_nets = {}    # Term 实例名 -> {引脚号: 网络名}（地脚参考检查用）
-    for inst in insts:
-        master = _inst_master(inst)
+    for inst, entry in zip(insts, entries):
+        name, master = entry["name"], entry["master"]
         if master in _SIM_CONTROLLERS:
             continue                   # 控制器没有需要连接的引脚
         try:
@@ -1198,28 +1262,29 @@ def _design_audit(design) -> dict:
             continue
         if not plist:
             continue                   # 基板 / VAR 这类本来就没有引脚
+        is_term = master == "Term"
+        is_ground = master in _GND_MASTERS
         numbered_nets = {}
         for p in plist:
             try:
                 net = _net_label(getattr(p, "net", None))
             except Exception:  # noqa: BLE001
                 net = ""
-            label = _pin_label(p)
             if net:
                 pin_nets[net] = pin_nets.get(net, 0) + 1
-                net_members.setdefault(net, []).append(
-                    (_inst_name(inst), master, label))
-                if label is not None:
-                    numbered_nets[str(label)] = net
-            else:
-                floating.append({"instance": _inst_name(inst), "master": master,
-                                 "pin": label})
-        if master == "Term" and numbered_nets.get("1") and (
-                numbered_nets["1"] == numbered_nets.get("2")):
-            shorted_ports.append({"instance": _inst_name(inst),
-                                  "net": numbered_nets["1"]})
-        if master == "Term":
-            term_pin_nets[_inst_name(inst)] = dict(numbered_nets)
+                if is_ground:
+                    grounded_nets.add(net)
+                if is_term:
+                    label = _pin_label(p)
+                    if label is not None:
+                        numbered_nets[str(label)] = net
+            elif len(floating) < 40:
+                floating.append({"instance": name, "master": master,
+                                 "pin": _pin_label(p)})
+        if is_term:
+            term_pin_nets[name] = numbered_nets
+            if numbered_nets.get("1") and numbered_nets["1"] == numbered_nets.get("2"):
+                shorted_ports.append({"instance": name, "net": numbered_nets["1"]})
 
     # 端口地参考：Term 的地脚（1 脚）网络里必须真的有接地符号。
     # 实测（Wilkinson_1G7_ML，2026-09-28）：地脚悬空时网表里
@@ -1230,8 +1295,7 @@ def _design_audit(design) -> dict:
         gnet = nn.get("1")
         if not gnet:
             continue                   # 地脚完全没连，floating_pins 已报
-        members = net_members.get(gnet, [])
-        if gnet != "0" and not any(m[1] in _GND_MASTERS for m in members):
+        if gnet != "0" and gnet not in grounded_nets:
             port_ground_issues.append({"instance": iname, "net": gnet})
 
     nets = []
@@ -1248,11 +1312,11 @@ def _design_audit(design) -> dict:
         "controllers": controllers,
         "ports": ports,
         "others": others,
-        "instances": [{"name": _inst_name(i), "master": _inst_master(i)} for i in insts],
+        "instances": [entry.copy() for entry in entries],
         "n_nets": len(nets),
         "nets": nets,
         "pin_nets": pin_nets,
-        "floating_pins": floating[:40],
+        "floating_pins": floating,
         "shorted_ports": shorted_ports,
         "port_ground_issues": port_ground_issues,
         "broken_substrate_refs": broken_subst,
@@ -1401,22 +1465,38 @@ def get_design_variables(args: dict, ctx=None) -> dict:
         _close_design(design)
 
 
+def _check_expected_workspace(workspace, expected) -> None:
+    if expected and not _ws_same_path(getattr(workspace, "path", ""), expected):
+        raise RuntimeError(f"当前 ADS 工作区与请求不符：{expected!r}")
+
+
+def _netlist_version(text: str) -> dict:
+    return {"netlist_sha": hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
+            "netlist_chars": len(text)}
+
+
 def set_design_variables(args: dict, ctx=None) -> dict:
     library = args["library"]
     cell = args["cell"]
     view = args.get("view") or "schematic"
     values = args.get("values") or {}
     target = args.get("instance")
+    expected_structure = args.get("expected_structure_sha")
     if not values:
         raise RuntimeError("values 为空，没有可修改的变量")
 
     ws = _require_workspace()
+    _check_expected_workspace(ws, args.get("expected_workspace"))
     # 写入前自动留存副本：改坏了至少有退路
     backup = _backup_design(ws, library, cell)
 
     design = _open_design(library, cell, view, write=True)
     inst_name = ""
     try:
+        if expected_structure:
+            structure = _structure_netlist_text(str(design.generate_netlist()))
+            if _netlist_version(structure)["netlist_sha"] != expected_structure:
+                raise RuntimeError("写入前的设计结构与优化作业指纹不符")
         insts = _var_instances(design)
         if not insts:
             raise RuntimeError(f"设计 {library}:{cell} 中没有 VAR 实例，无法修改变量")
@@ -1433,6 +1513,10 @@ def set_design_variables(args: dict, ctx=None) -> dict:
         inst_name = _inst_name(inst)
 
         changed = {}
+        if expected_structure:
+            missing = sorted(set(values) - _dump_vars(inst).keys())
+            if missing:
+                raise RuntimeError(f"优化变量需预先定义于 VAR {inst_name}：{missing}")
         # 注意：直接赋值即可，实测能正确落盘；不要包 db_uu.Transaction ——
         # 它包裹 add_instance 时 save 后会静默丢内容（见 build_schematic 注释）
         for key, value in values.items():
@@ -1451,6 +1535,7 @@ def set_design_variables(args: dict, ctx=None) -> dict:
 
     # 保存后只读复核：请求的每个值都必须真的落盘，否则视为本次修改失败
     mismatch = []
+    version = None
     d2 = _open_design(library, cell, view, write=False)
     try:
         on_disk = None
@@ -1467,6 +1552,13 @@ def set_design_variables(args: dict, ctx=None) -> dict:
                     mismatch.append(
                         f"变量 {key}: 请求写入 {value!r}，但磁盘上是 {got!r}"
                     )
+        if expected_structure and not mismatch:
+            netlist = str(d2.generate_netlist())
+            structure = _structure_netlist_text(netlist)
+            if _netlist_version(structure)["netlist_sha"] != expected_structure:
+                mismatch.append("写入后的设计结构与优化作业指纹不符")
+            else:
+                version = _netlist_version(netlist)
     finally:
         _close_design(d2)
 
@@ -1478,13 +1570,16 @@ def set_design_variables(args: dict, ctx=None) -> dict:
             + f"\n设计 {library}:{cell}:{view} {hint}"
         )
 
-    return {
+    result = {
         "design": f"{library}:{cell}:{view}",
         "instance": inst_name,
         "changed": changed,
         "verify": {"on_disk_ok": True},
         "backup": backup,
     }
+    if version is not None:
+        result["design_version"] = version
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -5429,49 +5524,66 @@ def auto_layout_positions(instances, connections, var_spec=None, diag=None):
             placed[n] = {"x": 0.0, "y": -0.5}
             resolved_angle[n] = 270
 
-    # 5) 注释件：VAR/MSUB 左上（行高按文本行数），控制器等左下
+    # 5) 注释件（2026-11-05 四象限模板）：VAR/MSUB/INCLUDE/控制器全部排
+    #    上左区（电路主行上方，整体平移后 x<0、y>0），NOTE/TEXT/EQN 排
+    #    上右区（电路最右元件 x_max+2 起始列）；原点 (0,0) 为注释区(y>0)
+    #    与电路区(y<=0)的水平分界。旧落位（VAR/MSUB 贴电路左上、控制器
+    #    排电路下方 min_y-3.2-2.2*row 逐行下移）已废弃 —— INCLUDE 与
+    #    S_PARAM 等控制器不再放电路下方，改为在上区逐行上移防互压
+    #    （_ctrl_row 机制保留，方向由下移翻转为上移）。
     if rf or placed:
         min_x = min(v["x"] for v in placed.values()) if placed else 0.0
-        min_y = min(v["y"] for v in placed.values()) if placed else 0.0
+        max_x = max(v["x"] for v in placed.values()) if placed else 0.0
     else:
-        min_x = min_y = 0.0
+        min_x = max_x = 0.0
 
     def annot_y(nlines):
         return round(1.6 + 0.62 * max(nlines - 1, 0), 2)
 
     var_count = len((var_spec or {}).get("values") or {})
-    _ctrl_row = 0   # 左下控制器的行序号:同区多件(控制器+模型包含)逐行下移,
-    #               否则 INC1 与 SP1 叠在同一点(CE_FM_Amp_AGENT 实测互压)
-    for n in specs:
-        k = kind(n)
-        if k == "annot":
-            m = _master_short(specs[n]["master"])
-            nlines = len(specs[n].get("params") or {})
-            if m == "VAR":
-                placed[n] = {"x": min_x, "y": annot_y(max(nlines, var_count) + 1)}
-            elif m == "MSUB":
-                placed[n] = {"x": min_x + 4.5, "y": annot_y(nlines + 1)}
-            else:
-                placed[n] = {"x": min_x,
-                             "y": round(min_y - 3.2 - 2.2 * _ctrl_row, 2)}
-                _ctrl_row += 1
-
-    # 5.4) var_spec 的 VAR 兜底位置在这里先落位 —— 必须赶在 5.5/5.6 的
-    #      注解避让之前，否则对称布局下躲过 MSUB 抬升与 VAR 下移。
+    _annot_left = round(min_x - 9.0, 4)   # 上左区列（平移后落在 x<0）
+    # 原 5.4 段（var_spec 的 VAR 兜底位置）前置到此处：必须先于上左区
+    # 堆叠基线计算并赶在注解避让之前，否则多变量 VAR 文字块会被控制器行压住。
+    _vname = None
     if var_spec is not None:
-        vname = str(var_spec.get("name") or "VAR1")
-        placed.setdefault(vname, {"x": 0.0, "y": annot_y(var_count + 1)})
-
-    # 5.5) 对称布局：MSUB 改放电路右侧空白列（最右元件再右 1.5、与上臂
-    #      同高）——文字下垂落在端口右侧空区，单级/两级/多臂都不会撞文字
-    #      或导线；原先"默认落点骑上臂线 → 整体抬升"的补丁不再需要。
-    if sym_plan:
-        row_max = max(abs(r) for r in sym_rows_used)
-        x_right = max(placed[n]["x"] for n in rf) + 1.5
-        for n in specs:
-            if kind(n) == "annot" \
-                    and _master_short(specs[n]["master"]) == "MSUB":
-                placed[n] = {"x": round(x_right, 4), "y": round(row_max, 4)}
+        _vname = str(var_spec.get("name") or "VAR1")
+        placed.setdefault(_vname, {"x": _annot_left,
+                                   "y": annot_y(var_count + 1)})
+    _hi_y = 3.0   # 上左区堆叠基线：VAR/MSUB 文字块最低行之下
+    for n in specs:
+        if kind(n) != "annot":
+            continue
+        m = _master_short(specs[n]["master"])
+        nlines = len(specs[n].get("params") or {})
+        if m == "VAR":
+            placed[n] = {"x": _annot_left,
+                         "y": annot_y(max(nlines, var_count) + 1)}
+            _hi_y = max(_hi_y, placed[n]["y"])
+        elif m == "MSUB":
+            placed[n] = {"x": round(min_x - 4.5, 4),
+                         "y": annot_y(nlines + 1)}
+            _hi_y = max(_hi_y, placed[n]["y"])
+    if _vname is not None:
+        _hi_y = max(_hi_y, placed.get(_vname, {}).get("y", 0.0))
+    _hi_y = round(_hi_y + 1.2, 4)
+    _ctrl_row = 0   # 上左区控制器/模型包含的行序号:同区多件(INCLUDE+控制器)
+    #               逐行上移，否则 INC1 与 SP1 叠在同一点(CE_FM_Amp_AGENT
+    #               实测互压；机制沿用旧逐行下移，方向翻转)
+    _note_row = 0   # 上右区文字件行序号，同样逐行上移防互压
+    for n in specs:
+        if kind(n) != "annot":
+            continue
+        m = _master_short(specs[n]["master"])
+        if m in ("VAR", "MSUB"):
+            continue
+        if m in ("NOTE", "TEXT", "EQN", "MEAS_EQN"):
+            placed[n] = {"x": round(max_x + 2.0, 4),
+                         "y": round(_hi_y + 2.2 * _note_row, 2)}
+            _note_row += 1
+        else:
+            placed[n] = {"x": _annot_left,
+                         "y": round(_hi_y + 2.2 * _ctrl_row, 2)}
+            _ctrl_row += 1
 
     # 5.6) 对称布局：VAR 文字块高度随变量数增长（实测 8 变量块高 3.9、
     #      底距 origin 3.58，每多 1 变量 +0.62）——定格规则：文字底必须
@@ -5495,13 +5607,31 @@ def auto_layout_positions(instances, connections, var_spec=None, diag=None):
             if vname in placed:
                 placed[vname]["y"] = _var_y(len(var_spec.get("values") or {}))
 
-    # 6) 整体平移到 x>=0，并给 var_spec 兜底位置
+    # 6) 四象限平移（2026-11-05，替代旧"整体平移到 x>=0"）：电路区移到
+    #    注释区下方 —— 电路 x 从 0 起（下左/下右横跨），电路最高点 y ≤ 0
+    #    （主行 ≤0）；注释区（上左/上右）保持 y > 0，与电路最高点留
+    #    ≥1.0 间隔。注释件坐标不随电路下移。
     if placed:
-        min_x = min(v["x"] for v in placed.values())
-        if min_x:
-            for v in placed.values():
-                v["x"] = round(v["x"] - min_x, 4)
-                v["y"] = round(v["y"], 4)
+        _annot_names = {n for n in specs if kind(n) == "annot"}
+        if var_spec is not None:
+            _annot_names.add(str(var_spec.get("name") or "VAR1"))
+        _annot_names &= set(placed)
+        _circ = [n for n in placed if n not in _annot_names]
+        if _circ:
+            cx_min = min(placed[n]["x"] for n in _circ)
+            cy_max = max(placed[n]["y"] for n in _circ)
+            if _annot_names:
+                a_ymin = min(placed[n]["y"] for n in _annot_names)
+                target_top = min(round(a_ymin - 1.0, 4), 0.0)
+            else:
+                target_top = 0.0
+            dy = round(cy_max - target_top, 4)
+            for n, v in placed.items():
+                v["x"] = round(v["x"] - cx_min, 4)
+                if n not in _annot_names:
+                    v["y"] = round(v["y"] - dy, 4)
+                else:
+                    v["y"] = round(v["y"], 4)
     # 7.5) 通用标注避让：按每条连线的曼哈顿规划路径复算文字区冲突，
     #      冲突元件的标注在候选偏移（上移/左移…）里挑第一个既不被任何
     #      规划线穿过、也不与其他文字区互压的位置。对称分支已发的 annot
@@ -6591,7 +6721,7 @@ def build_schematic(args: dict, ctx=None) -> dict:
                      for s in instances]
         instances, connections = _localize_shared_grounds(instances, connections)
         # 布局/走线规划是纯计算，但仍在 ADS 主线程跑（见 layout_report 里的
-        # 实测耗时与 docs/ADS未响应修复实施报告_2026-10-30.md 的"剩余限制"：
+        # 实测耗时与已知剩余限制：
         # 把它搬出主线程需要把 build_schematic 拆成"规划/应用"两阶段，属
         # 架构改动，本次不做）。这里至少把耗时如实报出来，让"卡了多久、
         # 卡在哪一步"可查，而不是靠用户感觉。
@@ -7561,6 +7691,7 @@ def run_simulation(args: dict, ctx=None) -> dict:
     name = f"{library}:{cell}:{view}"
 
     ws = _require_workspace()
+    _check_expected_workspace(ws, args.get("expected_workspace"))
     design = _open_design(library, cell, view, write=False)
     try:
         audit = _design_audit(design)
@@ -7615,11 +7746,10 @@ def run_simulation(args: dict, ctx=None) -> dict:
 
     # 设计版本 = 网表内容指纹：设计（含 VAR 值）任何变化都会体现在网表里。
     # 结果页跨工作区防误操作、"结果复用"的有效性验证都以它为准。
-    import hashlib as _hashlib
-    audit["_design_version"] = {
-        "netlist_sha": _hashlib.sha256(netlist.encode("utf-8")).hexdigest()[:16],
-        "netlist_chars": len(netlist),
-    }
+    audit["_design_version"] = _netlist_version(netlist)
+    expected_netlist_sha = args.get("expected_netlist_sha")
+    if expected_netlist_sha and audit["_design_version"]["netlist_sha"] != expected_netlist_sha:
+        raise RuntimeError("仿真网表与写入候选点不一致，已阻止启动仿真")
     try:
         audit["_workspace"] = {
             "name": str(getattr(ws, "name", "") or ""),
@@ -8128,6 +8258,7 @@ def _downsample_minmax(x: list, y: list, max_points: int):
     buckets = max(1, max_points // 2)
     width = n / buckets
     ox, oy = [], []
+    y_at = y.__getitem__
     for b in range(buckets):
         lo = int(b * width)
         hi = int((b + 1) * width)
@@ -8135,11 +8266,11 @@ def _downsample_minmax(x: list, y: list, max_points: int):
             hi = min(lo + 1, n)
         if lo >= n:
             break
-        chunk = list(range(lo, min(hi, n)))
+        chunk = range(lo, min(hi, n))
         if not chunk:
             continue
-        i_min = min(chunk, key=lambda i: y[i])
-        i_max = max(chunk, key=lambda i: y[i])
+        i_min = min(chunk, key=y_at)
+        i_max = max(chunk, key=y_at)
         for i in (i_min, i_max) if i_min <= i_max else (i_max, i_min):
             if not ox or ox[-1] != x[i]:
                 ox.append(x[i])
@@ -8188,6 +8319,24 @@ def _trace_number(value, transform: str):
     return _num(value)
 
 
+def _trace_values(values: list, transform: str) -> list:
+    """Dispatch once for numeric S columns, with scalar errors kept per row."""
+    try:
+        if transform == "db":
+            negative_infinity = float("-inf")
+            return [20 * math.log10(v) if v > 0 else negative_infinity
+                    for v in map(abs, map(complex, values))]
+        if transform in ("mag", "abs"):
+            return list(map(abs, map(complex, values)))
+        if transform == "real":
+            return [v.real for v in map(complex, values)]
+        if transform == "imag":
+            return [v.imag for v in map(complex, values)]
+    except (TypeError, ValueError, OverflowError):
+        return [_trace_number(v, transform) for v in values]
+    return [_num(v) for v in values]
+
+
 def read_traces(args: dict, ctx=None) -> dict:
     """读取 .ds 数据集里的**完整曲线**：x/y 数组 + 单位 + 数据来源。
 
@@ -8227,11 +8376,14 @@ def read_traces(args: dict, ctx=None) -> dict:
     # 一步 —— 每个表达式重转一次会在多曲线场景里成倍放大主线程占用。
     # 这里按块名缓存，块内复用同一份 DataFrame。
     _df_cache: dict[str, object] = {}
+    axes = {}
     for expr in expressions:
         entry = {"source": path, "expr": expr}
         try:
             block_name, component, transform = _trace_expression(expr, all_names)
-            block = data[block_name]
+            df = _df_cache.get(block_name)
+            if df is None:
+                block = data[block_name]
         except KeyError as e:
             entry["error"] = f"无法读取表达式 {expr}: {e}；可用数据块: {all_names}"
             out["traces"][expr] = entry
@@ -8242,7 +8394,6 @@ def read_traces(args: dict, ctx=None) -> dict:
             continue
 
         try:
-            df = _df_cache.get(block_name)
             if df is None:
                 df = block.to_dataframe().reset_index()
                 _df_cache[block_name] = df
@@ -8272,22 +8423,30 @@ def read_traces(args: dict, ctx=None) -> dict:
             continue
 
         try:
-            x = [_num(v) for v in df[x_col].tolist()]
-            y = [_trace_number(v, transform) for v in df[y_col].tolist()]
+            if block_name not in axes:
+                axis = [_num(v) for v in df[x_col].tolist()]
+                axes[block_name] = (axis, all(isinstance(v, float) for v in axis),
+                                    _series_unit(df, x_col))
+            axis, axis_is_numeric, x_unit = axes[block_name]
+            y = _trace_values(df[y_col].tolist(), transform)
         except Exception as e:  # noqa: BLE001
             entry["error"] = f"读取数值失败: {type(e).__name__}: {e}"
             out["traces"][expr] = entry
             continue
 
-        keep = [(a, b) for a, b in zip(x, y)
-                if isinstance(a, float) and isinstance(b, float)]
-        if not keep:
+        if axis_is_numeric and len(axis) == len(y) and all(isinstance(v, float) for v in y):
+            x = axis.copy()
+        else:
+            x, filtered_y = [], []
+            for a, b in zip(axis, y):
+                if isinstance(a, float) and isinstance(b, float):
+                    x.append(a)
+                    filtered_y.append(b)
+            y = filtered_y
+        if not x:
             entry["error"] = "该曲线没有可用的数值点（可能全是 NaN）"
             out["traces"][expr] = entry
             continue
-        x = [a for a, _ in keep]
-        y = [b for _, b in keep]
-
         entry.update({
             "x_name": x_col,
             "y_name": y_col,
@@ -8295,7 +8454,7 @@ def read_traces(args: dict, ctx=None) -> dict:
             "y": y,
             "n_points": len(x),
             "columns": cols,
-            "x_unit": _series_unit(df, x_col),
+            "x_unit": x_unit,
             "y_unit": "dB" if transform == "db" else (_series_unit(df, y_col) or _expr_unit(expr)),
         })
         # 旁路留存：把**完整**曲线（降采样前）落盘成 CSV，就放在 .ds 同目录。
@@ -8358,7 +8517,7 @@ def _write_trace_csv(path, expr, x_col, y_col, x, y, x_unit, y_unit):
 def _num(v):
     try:
         f = float(v)
-        if f != f or f in (float("inf"), float("-inf")):
+        if not math.isfinite(f):
             return str(v)
         return f
     except (TypeError, ValueError):
@@ -9169,6 +9328,135 @@ def _dataset_guard_backups(code: str) -> list[dict]:
     return out
 
 
+_SCRIPT_ERR_PREVIEW_CAP = 100    # 单个变量 repr 截断
+_SCRIPT_ERR_MAX_VARS = 5         # 最多预览几个变量（ADS 主线程少干活）
+_SCRIPT_ERR_BLOCK_CAP = 900      # 局部变量整块字符预算
+_SCRIPT_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _script_syntax_error_context(code: str, exc: BaseException) -> str:
+    """compile 阶段的语法错误：用户代码一行没跑，tb 里没有 <ads_agent> 帧。
+
+    与 backend/compute_worker._syntax_error_context 同一套：用
+    SyntaxError 自带的 lineno/offset/end_lineno 直接翻出错行（>>> 标出错
+    行，^ 对齐出错列）。诊断自身必须零抛出。
+    """
+    if not isinstance(exc, SyntaxError):
+        return ""
+    try:
+        filename = str(getattr(exc, "filename", None) or "")
+        if not filename.startswith("<ads_agent"):
+            return ""
+        lines = code.splitlines()
+        lineno = getattr(exc, "lineno", None)
+        if not isinstance(lineno, int) or not 1 <= lineno <= len(lines):
+            return ""
+        end_lineno = getattr(exc, "end_lineno", None)
+        if not isinstance(end_lineno, int) or not lineno <= end_lineno <= len(lines):
+            end_lineno = lineno
+        want = sorted({n for n in (lineno - 2, lineno - 1, lineno, lineno + 1, lineno + 2,
+                                   end_lineno - 2, end_lineno - 1, end_lineno,
+                                   end_lineno + 1, end_lineno + 2)
+                       if 1 <= n <= len(lines)})
+        out = ["[出错位置源码]（>>> 为语法错误行，^ 指向出错列）"]
+        prefix_len = len(f">>> {lineno}: ")
+        offset = getattr(exc, "offset", None)
+        caret_ok = (isinstance(offset, int)
+                    and 1 <= offset <= len(lines[lineno - 1]) + 2)
+        for n in want[:24]:
+            mark = ">>>" if n == lineno else "   "
+            out.append(f"{mark} {n}: {lines[n - 1][:200]}")
+            if n == lineno and caret_ok:
+                out.append(" " * prefix_len + " " * max(0, offset - 1) + "^")
+        if end_lineno != lineno:
+            out.append(f"（语法块从第 {lineno} 行延续到第 {end_lineno} 行仍未闭合）")
+        return "\n".join(out)
+    except BaseException:
+        return ""
+
+
+def _script_error_source_context(code: str, exc: BaseException) -> str:
+    """<ads_agent> 帧的出错行 ±2 行源码 + 出错行局部变量长度/形状预览。
+
+    与 backend/compute_worker._error_source_context 同一套思路：[调用栈]
+    只给 `File "<ads_agent>", line 33`，模型还得自己数行；直接贴出错行
+    （>>> 标最内层），并把帧变量的 len/shape 亮出来 —— "not enough values
+    to unpack" 这类错一眼看出是序列只有 1 个元素。诊断代码自身必须零抛出。
+    """
+    # compile 阶段的语法错误：tb 里没有 <ads_agent> 帧，单独用
+    # SyntaxError 自带属性定位（见 _script_syntax_error_context）。
+    syn = _script_syntax_error_context(code, exc)
+    if syn:
+        return syn
+    tb = getattr(exc, "__traceback__", None)
+    frames = []
+    while tb is not None:
+        if str(tb.tb_frame.f_code.co_filename).startswith("<ads_agent"):
+            frames.append((tb.tb_lineno, tb))
+        tb = tb.tb_next
+    if not frames:
+        return ""
+    lines = code.splitlines()
+    if not lines:
+        return ""
+    primary_lineno, primary_tb = frames[-1]
+    want = sorted({n for ln, _ in frames
+                   for n in (ln - 2, ln - 1, ln, ln + 1, ln + 2)
+                   if 1 <= n <= len(lines)})
+    out = ["[出错位置源码]（>>> 为最内层出错行）"]
+    for n in want[:24]:
+        mark = ">>>" if n == primary_lineno else "   "
+        out.append(f"{mark} {n}: {lines[n - 1][:200]}")
+    try:
+        frame_locals = dict(primary_tb.tb_frame.f_locals)
+    except Exception:  # noqa: BLE001
+        frame_locals = {}
+    if frame_locals:
+        try:
+            names = _SCRIPT_IDENT_RE.findall(lines[primary_lineno - 1][:300])
+        except Exception:  # noqa: BLE001
+            names = []
+        picked = []
+        for n in names:
+            if n in picked or n.startswith("__"):
+                continue
+            if n in frame_locals:
+                picked.append(n)
+            if len(picked) >= _SCRIPT_ERR_MAX_VARS:
+                break
+        if picked:
+            out.append("[出错行局部变量]（核对长度/形状）")
+            used = 0
+            for n in picked:
+                v = frame_locals[n]
+                parts = []
+                try:
+                    shape = getattr(v, "shape", None)
+                    if shape is not None:
+                        parts.append("shape=" + str(tuple(int(d) for d in shape)))
+                except BaseException:
+                    pass
+                try:
+                    parts.append(f"len={len(v)}")
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    r = repr(v).replace("\n", " ")
+                except Exception as e:  # noqa: BLE001
+                    r = f"<repr 失败: {type(e).__name__}>"
+                if len(r) > _SCRIPT_ERR_PREVIEW_CAP:
+                    r = r[:_SCRIPT_ERR_PREVIEW_CAP] + "…"
+                tag = f"  [{type(v).__name__}; {'; '.join(parts)}]" if parts \
+                    else f"  [{type(v).__name__}]"
+                item = (f"{n} = {r}{tag}")[:240]
+                if used + len(item) > _SCRIPT_ERR_BLOCK_CAP:
+                    out.append("    …（其余变量省略）")
+                    break
+                out.append("    " + item)
+                used += len(item)
+    return "\n".join(out)
+
+
 def run_python(args: dict, ctx=None) -> dict:
     """在 ADS 主线程里执行短 Python 脚本（**无法中途安全中断**）。
 
@@ -9188,9 +9476,9 @@ def run_python(args: dict, ctx=None) -> dict:
     import traceback as _tb
     from contextlib import redirect_stdout
 
-    code = args.get("code") or ""
-    if not code.strip():
-        raise RuntimeError("code 为空")
+    code = args.get("code")
+    if not isinstance(code, str) or not code.strip():
+        return {"ok": False, "error": "code 必须是非空 Python 代码字符串"}
 
     if _ctx_cancelled(ctx):
         # 排队/派发窗口里已经收到取消：绝不动 ADS 数据库。
@@ -9200,7 +9488,7 @@ def run_python(args: dict, ctx=None) -> dict:
 
     # 破坏性数据集写操作：exec 之前静态过一遍。放在这里（而不是 env 建好之后）
     # 是为了确保被拒绝的脚本连 _PY_ENV 都不碰 —— 零副作用。
-    allow_overwrite = bool(args.get("allow_dataset_overwrite"))
+    allow_overwrite = args.get("allow_dataset_overwrite") is True
     guard = dataset_write_guard(code)
     backups: list[dict] = []
     if guard["violations"]:
@@ -9235,8 +9523,45 @@ def run_python(args: dict, ctx=None) -> dict:
     except BaseException as e:  # 用户脚本的 SystemExit 也必须变成工具结果
         # 之前只回一句 "TypeError: ..."，模型看不到是哪一行、哪个参数，
         # 只能换写法重试；现在把用户代码的调用栈一起给它。
-        buf.write(f"\n[异常] {type(e).__name__}: {e}\n")
-        buf.write(_trim_traceback(_tb.format_exc()))
+        try:
+            detail = str(e)
+        except BaseException:
+            detail = "异常消息无法格式化"
+        buf.write(f"\n[异常] {type(e).__name__}: {detail}\n")
+        try:
+            buf.write(_trim_traceback(_tb.format_exc()))
+        except BaseException:
+            pass
+        # 2026-11-06：再贴出错行 ±2 行源码（>>> 标最内层）+ 出错行局部变量
+        # 的长度/形状预览，与 run_compute 的报错格式对齐。
+        try:
+            src_ctx = _script_error_source_context(code, e)
+        except BaseException:  # 诊断自身绝不能盖住用户脚本异常
+            src_ctx = ""
+        if src_ctx:
+            buf.write(src_ctx + "\n")
+        # 2026-11-06 事故修复：下游 backend 的失败面板备注/ok 判定优先读
+        # result["error"]，之前脚本异常只把诊断写进 stdout 的 [异常] 行，
+        # 面板就只能显示"失败：工具返回失败"。这里补一行顶层简报（全文
+        # 诊断仍走 stdout），并附最内层 <ads_agent> 帧的行号。
+        err_brief = f"{type(e).__name__}: {detail}"
+        try:
+            _t = e.__traceback__
+            _ln = None
+            while _t is not None:
+                if _t.tb_frame.f_code.co_filename == "<ads_agent>":
+                    _ln = _t.tb_lineno  # 一直走到最内层 <ads_agent> 帧
+                _t = _t.tb_next
+            if _ln is not None:
+                err_brief += f' @ File "<ads_agent>", line {_ln}'
+            elif isinstance(e, SyntaxError):
+                # compile 阶段语法错误：tb 里没有 <ads_agent> 帧，
+                # 用异常自带的 lineno 兜底（面板备注靠这个行号定位）。
+                _se_ln = getattr(e, "lineno", None)
+                if isinstance(_se_ln, int):
+                    err_brief += f' @ File "<ads_agent>", line {_se_ln}'
+        except BaseException:  # 简报拼装失败不能盖住用户脚本异常
+            pass
         failure = True
     elapsed_s = time.monotonic() - started_at
     _ctx_phase(ctx, "run_python:done")
@@ -9254,6 +9579,11 @@ def run_python(args: dict, ctx=None) -> dict:
                 "run_compute（独立计算进程，可取消、可超时回收）。\n")
     result = {"stdout": out, "ok": False if failure else True,
               "elapsed_s": round(elapsed_s, 3)}
+    if failure:
+        # 契约：所有 ok=False 的返回都必须有顶层 "error"（guard 拦截、
+        # before_exec 取消路径都有，脚本异常此前漏了）。截 300 字符，
+        # stdout 里的完整诊断不受影响。
+        result["error"] = err_brief[:300]
     if backups:
         # 放行前做了备份：如实回报路径（备份失败也报 error，不静默）。
         result["dataset_backups"] = backups
@@ -9283,7 +9613,7 @@ def _make_print(buf):
 # ---------------------------------------------------------------------------
 # RF 物理审查（需求→原理图→Layout→验证 闭环的检查入口）
 #
-# 两种布局的边界（系统提示与 docs/Layout 审查设计.md 同文）：
+# 两种布局的边界（系统提示与 docs/rules/原理图建图与射频仿真规范.md 同文）：
 #   原理图布局 = 信号流/可读性/引脚方向/接地位置；导线长度只是绘图坐标。
 #   ADS Layout = 实际铜皮的宽度/间隙/长度/拐角/接地回流/制造约束。
 # 纯计算逻辑在 rf_audit.py（可离线测试）；这里只做 ADS 对象的读取适配。
@@ -9534,12 +9864,114 @@ def audit_rf(args: dict, ctx=None) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# 结构指纹：VAR 值归一化（纯函数，零 DE 依赖，可离线测试）
+# ---------------------------------------------------------------------------
+
+# 独立赋值行：整行就是 "变量名 = 值"（ADS 网表把 VAR 的每个变量写一行）。
+# 组件行（如 TL1:n1 n2 TL_MSub W=25 um ...）以实例引用/节点清单开头，
+# 不会被这个锚定行首的模式命中 —— 内联参数天然不在归一化范围。
+_VAR_ASSIGN_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=")
+# 裸赋值行（R4）：真实 ADS 网表（generate_netlist, Standard 层次策略）的 VAR 块
+# 没有任何 VAR/VAR1/Def Var/Role:Var 关键字头，就是尾部三行裸赋值
+# "X=1.0"/"R1=10 Ohm"/"C1=2 pF"。剥值前置条件（见 _structure_netlist_text）：
+# 值里不含等号（排双 key/等式混淆）、本行不以续行符 \ 结尾（排控制器续行）、
+# 且不在上一行 \ 引出的续行上下文里。
+_BARE_ASSIGN_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
+# VAR 关键字行：VAR / Var / var / VAR1 ...（可带 DEF 前缀、任意空白）
+_VAR_KEYWORD_RE = re.compile(r"^\s*(?:def\s+)?var[0-9]*\s*$", re.IGNORECASE)
+# VAR 角色行：Role: Var / role : var ...（任意空白与大小写）
+_VAR_ROLE_RE = re.compile(r"^\s*role\s*:\s*var\s*$", re.IGNORECASE)
+
+
+def _structure_netlist_text(text: str) -> str:
+    """VAR 值归一化：把网表文本变成"只看结构"的文本（纯函数，不动文件）。
+
+    规则（服务优化回路的逐点核对）：
+      * VAR 关键字行（VAR/Var/var/VAR1，任意空白）→ 规整成 "VAR"；
+      * VAR 角色行（Role: Var，任意空白/大小写）→ 规整成 "Role: Var"；
+      * VAR 块内的独立赋值行（"W = 25 um" 这类整行赋值）→ 只保留变量名
+        （"W="），值/表达式整个剔除（保持原顺序，R1 既有行为不回退）；
+      * **裸赋值行（R4，真实网表格式）**：整行恰一个 key=value 对、值不含
+        等号、不以续行符 \\ 结尾、且不在续行上下文 → 归一成 "NAME="；连续被
+        剥行作为一组**按行排序**输出（消 VAR 书写顺序敏感，零成本保险）；
+      * **续行上下文（R4）**：上一行以 \\ 结尾时，本行是控制器（S_Param:SP1/
+        OutputPlan:...）的续行参数（SweepVar="freq"...、Type="Output"...），
+        一字不动 —— 它们是控制器参数，绝不能当 VAR 剥；
+      * 值里含等号的裸行不剥（保守：与双 key/等式无法区分；带头的 VAR 块
+        无此限制）；组件行内联参数本来就不在范围内。
+
+    已知边界：裸 VAR 值若含引号空格（msg="a b"）但不含等号，同样剥值；
+    需要值级核对请用默认（含值）指纹模式。
+    返回的新文本只用于 exclude_var_values=True 的哈希；原网表不受影响。
+    """
+    if not text:
+        return ""
+    out: list[str] = []
+    in_var = False
+    in_cont = False        # 上一行以续行符 \ 结尾 → 本行是控制器续行
+    bare: list[str] = []   # 连续裸赋值剥值组（组内稍后排序输出）
+
+    def _flush_bare() -> None:
+        if bare:
+            out.extend(sorted(bare))
+            bare.clear()
+
+    for raw in text.splitlines(keepends=True):
+        m = re.search(r"(\r\n|\n|\r)\Z", raw)
+        ending = m.group(1) if m else ""
+        body = raw[: len(raw) - len(ending)]
+        cont = body.rstrip().endswith("\\")  # 容忍 \ 后尾随空格的书写噪声
+        if _VAR_KEYWORD_RE.match(body):
+            _flush_bare()
+            in_var = True
+            out.append("VAR" + ending)
+            in_cont = cont
+        elif _VAR_ROLE_RE.match(body):
+            _flush_bare()
+            out.append("Role: Var" + ending)
+            in_cont = cont
+        elif in_var and _VAR_ASSIGN_RE.match(body):
+            name = _VAR_ASSIGN_RE.match(body).group(1)
+            out.append(name + "=" + ending)
+            in_cont = cont
+        else:
+            m_bare = _BARE_ASSIGN_RE.match(body)
+            if (m_bare is not None and not in_var and not in_cont
+                    and not cont and "=" not in m_bare.group(2)):
+                # 真实网表的尾部裸 VAR 行：剥值入组（组内排序后输出）
+                bare.append(m_bare.group(1) + "=" + ending)
+                in_cont = False
+            else:
+                _flush_bare()
+                out.append(raw)
+                in_cont = cont
+            # 任何别的非空行都结束 VAR 块（组件行/控制器行/注释……）
+            if body.strip():
+                in_var = False
+    _flush_bare()
+    return "".join(out)
+
+
 def design_fingerprint(args: dict, ctx=None) -> dict:
     """只读：返回当前工作区信息、指定设计的网表指纹，以及模型依赖指纹。
 
     用途：结果页"结果复用"的版本验证 —— 发布结果时记录仿真时的网表指纹，
     复用前重算一次，不一致说明设计（参数/结构/VAR）已经变化，旧数据集
     不能再代表当前设计。同时带回工作区路径，防止跨工作区误操作同名设计。
+
+    **两种指纹模式（exclude_var_values，默认 False）**
+    ------------------------------------------
+    默认（含值指纹）：网表哈希覆盖 VAR 值 —— 服务"结果复用"防过期：
+    参数变了旧数据集就作废，指纹必须跟着变。
+
+    exclude_var_values=True（结构指纹）：哈希前把 VAR 行归一化（_structure_
+    netlist_text：只保留变量名、剔除值，大小写/空白变体一并抹平）。参数值
+    变化不再改变指纹 —— 服务优化回路逐点核对：参数扫描正是优化本身，不能
+    误报 design_changed；结构/控制器/模型变化仍会触发。
+
+    注意：组件行内联参数（如 TL1 行上的 W=25 um）不在归一化范围 ——
+    优化/验收 fixture 必须把被扫参数放在 VAR 里参数化，别写死在组件行上。
 
     **模型依赖指纹（include_models=True）**
     ------------------------------------------
@@ -9562,6 +9994,7 @@ def design_fingerprint(args: dict, ctx=None) -> dict:
     library = args["library"]
     cell = args["cell"]
     view = args.get("view") or "schematic"
+    exclude = bool(args.get("exclude_var_values"))
     name = f"{library}:{cell}:{view}"
 
     ws = _require_workspace()
@@ -9589,11 +10022,10 @@ def design_fingerprint(args: dict, ctx=None) -> dict:
     finally:
         _close_design(design)
     netlist = netlist if isinstance(netlist, str) else str(netlist)
-    import hashlib as _hashlib
-    out["design_version"] = {
-        "netlist_sha": _hashlib.sha256(netlist.encode("utf-8")).hexdigest()[:16],
-        "netlist_chars": len(netlist),
-    }
+    if exclude:
+        # 结构指纹模式：VAR 值不参与哈希（两种模式的语义见函数 docstring）
+        netlist = _structure_netlist_text(netlist)
+    out["design_version"] = _netlist_version(netlist)
     out["design_ref"] = name
     return out
 
@@ -9648,6 +10080,24 @@ def _library_roots(ws) -> dict:
     return out
 
 
+def _model_dep_inventory(design) -> tuple[list, dict]:
+    """只读取依赖解析使用的实例参数和 VAR，无需原理图引脚坐标。"""
+    entries, vars_table = [], {}
+    for inst in list(design.instances or []):
+        entries.append({
+            "name": _inst_name(inst),
+            "master": _inst_master(inst),
+            "params": _inst_params(inst),
+        })
+        try:
+            if getattr(inst, "is_var_instance", False):
+                for k, v in dict(getattr(inst, "vars", {}) or {}).items():
+                    vars_table[str(k)] = str(v)
+        except Exception:  # noqa: BLE001
+            pass
+    return entries, vars_table
+
+
 def _model_dep_descend(library: str):
     """层次展开回调：打开 ``lib:cell:schematic`` 取其子图清单。
 
@@ -9663,26 +10113,11 @@ def _model_dep_descend(library: str):
         design = _open_design(lib_name, cell, "schematic", write=False)
         try:
             try:
-                instances = list(design.instances or [])
+                entries, vars_table = _model_dep_inventory(design)
             except Exception as e:  # noqa: BLE001
                 raise RuntimeError(f"{type(e).__name__}: {e}") from e
-            if not instances:
+            if not entries:
                 return None
-            entries = []
-            for inst in instances:
-                entries.append({
-                    "name": _inst_name(inst),
-                    "master": _inst_master(inst),
-                    "params": _inst_params(inst),
-                })
-            vars_table = {}
-            for inst in instances:
-                try:
-                    if getattr(inst, "is_var_instance", False):
-                        for k, v in dict(getattr(inst, "vars", {}) or {}).items():
-                            vars_table[str(k)] = str(v)
-                except Exception:  # noqa: BLE001
-                    pass
             return {"instances": entries, "vars": vars_table, "library": lib_name}
         finally:
             _close_design(design)
@@ -9710,7 +10145,7 @@ def _model_dep_plan(design, netlist_text, ws, library: str) -> dict:
     """阶段一：设计还开着时把模型依赖解析成"待哈希清单"（不读文件内容）。"""
     ws_path = str(getattr(ws, "path", "") or "")
     try:
-        inventory = _rf_inventory(design, library, str(getattr(design, "name", "") or ""))
+        instances, vars_table = _model_dep_inventory(design)
     except Exception as e:  # noqa: BLE001 — 取不到实例清单就如实记一条
         return {"workspace": ws_path, "library": library, "instances_scanned": 0,
                 "declared": [], "resolved": [], "unresolved": [], "kits": [],
@@ -9719,8 +10154,6 @@ def _model_dep_plan(design, netlist_text, ws, library: str) -> dict:
                      "reason": f"实例清单读取失败: {type(e).__name__}: {e}"}]},
                 "notes": [f"模型依赖扫描失败，按无法解析处理: {type(e).__name__}: {e}"]}
     try:
-        instances = list(inventory.get("instances") or [])
-        vars_table = dict(inventory.get("vars") or {})
         return model_deps.collect_plan(
             instances, netlist_text=netlist_text or "", workspace=ws_path,
             var_table=vars_table, library=library,

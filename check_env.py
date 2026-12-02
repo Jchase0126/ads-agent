@@ -226,7 +226,7 @@ def addon_check():
 
     for f in ("__init__.py", "ads_ops.py", "toolserver.py", "panel.py",
               "authbridge.py", "uiscale.py", "backend_launcher.py",
-              "pathbridge.py", "registration.py"):
+              "pathbridge.py"):
         target = os.path.join(HERE, "addon", "ads_agent", f)
         if not os.path.isfile(target):
             raise RuntimeError(f"缺少插件文件：{target}（安装包不完整？）")
