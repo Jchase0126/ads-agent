@@ -3,7 +3,7 @@
 这个模块是**唯一事实来源**：后端与 ADS 进程内的插件（经 ``pathbridge`` 按
 文件路径加载）都从这里拿版本档案与门禁决策，保证两端口径一致。
 
-设计约束（对应 docs/版本证据报告.md 的结论）：
+设计约束（对应 docs/compat/版本证据报告.md 的结论）：
 
 * **版本识别以 Windows 卸载表为权威。** 官方安装器在卸载表里写
   ``DisplayName``（含年份/Update）、``DisplayVersion`` 与 ``InstallLocation``
@@ -214,7 +214,7 @@ def detect_version(ads_dir: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 官方版本档案（证据编码，详见 docs/版本证据报告.md）
+# 官方版本档案（证据编码，详见 docs/compat/版本证据报告.md）
 # ---------------------------------------------------------------------------
 
 #: 每个年份一条档案。字段语义：
@@ -276,12 +276,12 @@ KNOWN_YEAR_PROFILES = {
         "status": "verified",
         "windows": {"win10": False, "win11": True, "arch": "x64-only"},
         "python_official": None,           # 发行说明未写版本号；实机核实见 python_measured
-        "python_measured": (3, 14, 6),     # docs/验证记录-1.0.1.md：ADS 2027 自带 Python 3.14.6
+        "python_measured": (3, 14, 6),     # docs/compat/版本证据报告.md：ADS 2027 自带 Python 3.14.6
         "python_console": "production",
         "qt_binding": "PySide6",
         "addon_contract": "verified",      # 1.0.1 本机实机验收通过
         "automation_api": "is_pde_app",
-        "notes": "当前唯一实机回归基线（build 650 实测，docs/Layout 审查设计.md 能力矩阵）。",
+        "notes": "当前唯一实机回归基线（build 650 实测，docs/rules/原理图建图与射频仿真规范.md 能力矩阵）。",
     },
 }
 

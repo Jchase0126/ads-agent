@@ -18,4 +18,4 @@ python tools/build_release.py
 新增运行模块时同步更新 release_manifest.py。
 使用功能分支和 Pull Request 合入 master，避免把未完成修改混入版本发布。
 
-完整发布步骤见 [版本迭代与发布](docs/版本迭代与发布.md)。
+完整发布步骤见 [版本迭代与发布](docs/releases/版本迭代与发布.md)。

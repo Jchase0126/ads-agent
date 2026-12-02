@@ -16,7 +16,7 @@
   * 结果如实区分"官方文档确认 / 运行时探测确认 / 未确认"。
 
 产出：控制台报告 + 可选 JSON（--json）。这份输出可直接粘进
-docs/验证记录-<版本>.md 作为实机验收底稿。
+docs/compat/版本证据报告.md 作为实机验收底稿。
 """
 
 from __future__ import annotations
@@ -171,7 +171,7 @@ def prepare_write_checks(ads_dir: str) -> dict:
         "build_schematic：新建 cell 放置一个电阻+Term 对，确认连通性检查与保存复核通过；",
         "run_simulation：放置最小 AC 控制器，跑一次并 read_traces 读取真实数据；",
         "run_python：print(de.active_workspace().path) 与 DesignMode/Orientation 位置探测；",
-        "全部结束后：关闭 ADS（不保存任何用户设计），把本报告粘贴进 docs/验证记录-<版本>.md。",
+        "全部结束后：关闭 ADS（不保存任何用户设计），把本报告汇总进 docs/compat/版本证据报告.md。",
     ]
     for i, step in enumerate(steps, 1):
         print(f"  {i}. {step}")
@@ -203,7 +203,7 @@ def main(argv=None) -> int:
         print("ADS 2027：已实机验收基线（1.0.1/1.1.0 回归覆盖）。")
     elif ver.get("status") == "known":
         print(f"ADS {ver['year']}：实验性适配 —— 本次为实机验收的第一步（环境核查）。"
-              "完成第 4 节清单并记录后，才能在 docs/兼容性矩阵.md 把对应行改为实机通过。")
+              "完成第 4 节清单并记录后，才能在 docs/compat/兼容性矩阵.md 把对应行改为实机通过。")
     else:
         print("版本未识别：插件将保守降级（只读）。请核对安装来源与卸载表记录。")
     if args.json:

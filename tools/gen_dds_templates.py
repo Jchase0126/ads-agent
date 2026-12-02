@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """DDS 模板注册表生成器（`addon/ads_agent/dds_templates.json`）。
 
-契约：`docs/数据展示窗口生成_接口契约_2026-11-05.md` §5。
-设计背景：`docs/数据展示窗口生成_设计_2026-11-05.md` §2.4 / §4。
+契约：`docs/specs/数据展示窗口生成接口契约.md` §5。
+接口契约：`docs/specs/数据展示窗口生成接口契约.md`。
 
 用法（必须在 ADS 自带的 python.exe 下运行，并给足 HPEESOF_DIR / PYTHONPATH）::
 

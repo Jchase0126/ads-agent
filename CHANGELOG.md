@@ -1,7 +1,94 @@
 # 更新记录
 
-## 1.3.7 — 未发布（模型设置：删除供应商）
+## 1.4.0 — 未发布（run_optimization 结构化优化回路：GP 代理模型 + 贝叶斯选点）
 
+- **为什么**：此前数值优化靠模型反复 `set_design_variables + run_simulation`
+  手工凑优（1.3.7 把预算加到 60 步就是为此）——慢、贵、结论难复核。现在改为
+  **结构化优化作业**：模型只负责定义参数空间/目标/约束，选点与执行交给确定性
+  编排器，每个点仍过既有三账闸门与确定性指标评估。
+- **新工具 `run_optimization`（本地工具，不占 LLM 步数）**：一次性提交
+  sweep / random / bayes 三种策略的参数优化作业；后台线程跑编排器，模型按
+  1s 轮询拿摘要（state / stop_reason / partial / progress / best_point /
+  points_tail）；`budget.max_sims ≥ 2`、`wall_clock_s ≤ 14400` 硬上限；提交
+  即冻结 spec（spec_sha256 防篡改，改目标 = 新作业）。
+- **批量两段式协议**：策略步（历史点 <8 自动降级 sweep/random；bayes 策略在
+  compute worker 内算 GP 选点）→ 执行步（设计指纹核对 → set_design_variables
+  → run_simulation → read_traces → design_metrics 确定性评估 → 训练表）。
+  六种终止：budget_sims / budget_wall(timed_out) / converged / user_cancel /
+  design_changed / failure_rate>0.5；partial=True 只能当部分结果引用。
+- **GP 代理模型（纯 numpy，零第三方依赖）**：ARD-RBF + EI/UCB 采集，log 维
+  全程 log10 空间；Branin 基准 30 轮 EI 收敛到 0.477（全局最优 ≈0.398）；
+  退化输入（n≤1、常数 y、NaN、Cholesky 失败）全部可解释降级不崩；GP worker
+  不可用时自动降级随机选点，绝不中断作业。
+- **训练点表资产化**：三账全过、非 diagnostic_only 的仿真点原子追加进
+  `data/opt_points/<工作区>/<cell>.jsonl`（mkstemp+os.replace，允许
+  多线程并发）；失败点带 failure_kind 照常入库供策略避让不可行区。这是
+  后续「代理模型加速重复设计」的数据地基。
+- **取消与等待语义（契约 §3）**：/chat/cancel 置位本轮事件，编排器在点间
+  检查 → cancelled+partial（已完成点保留，不抢占运行中单点）；后端等待上限
+  15000s（作业墙钟上限 + 收尾余量），到点如实标 wait_timeout 并注明
+  「不得当作完整结论」。
+- **SYSTEM_PROMPT 路由（强制）**：新增「数值优化走 run_optimization 结构化
+  作业」纪律——禁止模型再手工循环凑优；代理预测值只是选点建议，不得当作
+  仿真结论；引用最优值前必须新鲜复核。
+- **诚实性红线**：代理值 ≠ 仿真值；包络外选点硬标记 out_of_envelope 不插值；
+  优化结论必须由作业内新鲜仿真复核（SIMULATION_CALL_RULES 新增 optimization
+  纪律条）。
+- **新增模块**（全部登记 release_manifest 白名单）：`backend/optimization_job.py`
+  （状态机 / 冻结哈希 / 原子落盘 + .bak 恢复）、`backend/opt_orchestrator.py`
+  （批量两段式编排）、`backend/gp_surrogate.py`（GP 代理）、
+  `backend/opt_train_table.py`（训练点表）；`backend/config.py` 新增
+  `[optimization]` 段（max_sims / batch_k / wall_clock_s / stale_batches /
+  enable_bayes，非法值回落默认并告警）；`tests/__init__.py` 修复本机
+  site-packages 同名包遮蔽。新增 115 个离线测试用例（6 个测试文件，
+  全量回归 104 套件全绿）。
+- **已知边界**：EM 仿真不在本回路；实机 ADS 端到端验收单列
+  （接口契约与验收标准见 [docs/优化回路接口契约_2026-11-11.md](
+  docs/优化回路接口契约_2026-11-11.md)）。
+- **结构指纹勘误（实机预演 R1）**：编排器逐点核对的"设计指纹"最初直接复用
+  `design_fingerprint` 的含值网表哈希——那是给"结果复用防过期"用的语义
+  （参数一变旧数据集就该作废），放到优化回路上会变成：第 2 个点起参数值
+  变化即误报 design_changed。现给 `design_fingerprint` 增加
+  `exclude_var_values` 参数（默认 False，结果复用行为不变）：True 时哈希前
+  把 VAR 行剥值留名（`_structure_netlist_text` 纯函数归一化），参数值变化
+  不再触发 design_changed，结构 / 控制器 / 模型变化仍触发；编排器逐点核对
+  已切换到结构指纹。验收/优化电路必须走 VAR 参数化（组件行内联参数不在
+  归一化范围）。
+- **实机验收工具三件套**（开发/验收现场，不进发布包）：`tools/ads_probe.py`
+  （ADS 2027 定位/启动/工具服务就绪探针，2022 路径防呆）、
+  `tools/acceptance_workspace.py`（隔离验收工程构建器：建图计划 JSON 生成
+  与 --apply 真建，RC 低通参数化电路与指标口径经 design_metrics 实证对齐）、
+  `tools/acceptance_opt.py`（优化回路实机驱动：直调 handler、partial 轮询、
+  证据 JSON 落盘 + 密钥脱敏）；验收单
+  [docs/实机验收_优化回路_2026-11-14.md](docs/实机验收_优化回路_2026-11-14.md)。
+  新增 51 个离线用例（探针 19 / 构建器 12 / 驱动 11 / 结构指纹 9），
+  全量回归 107 套件全绿。
+- **实机验收 T1-T9 全绿收官（隔离工程 E:\ADS\Work\ads_agent_acc，ADS 2027）**：
+  - 验收驱动出的问题全部修复归档：R2 建库路径把工作区当库路径（`_ws_library_dir`
+    改 `join(target, library)`）；R3 fixture 大小写被 ADS 落盘归一（fixture 改
+    `'Yes'`，R-22 回读闸门保持严格）；R4 真实网表 VAR 块是尾部裸赋值行、无
+    关键字头，结构指纹退化为含值指纹（`_structure_netlist_text` 增裸赋值行剥值
+    + 续行状态机保护控制器行 + 剥值组内排序，真实网表逐字节 fixture 7 用例）；
+    R5 收敛停止语误写 `job.error`（新增 `stop_detail` 字段，done 不进 error，
+    handler/验收闸门以 ok 为权威）；R6 验收闸门 ok 判据误伤非优化步骤（分步
+    判据：优化步 ok 权威、其余步无 error 即成功）；R7 `create_workspace` 从不写
+    lib.defs、工作区不自描述跨会话丢库（建库成功后幂等追加
+    `DEFINE <库> <库>`，失败只附 note 不阻塞）。
+  - 收官证据：T2 六跑首次全链通过（done/converged，逐点结构指纹与离线实算
+    一致）；T3a smoke / T3b 正式 bayes-24 / T6 预算边界与真截断三档 / T7 真实
+    对话轮取消（cancelled/user_cancel/partial，已完成点与训练表保留）/ T9 归档
+    `tmp/acceptance-opt/evidence_final/`（74 文件 + manifest.json 逐文件 sha256
+    与红线核对）。作业诚实语义实证：违约点 `constraint_violated` 照常入训练表、
+    失败率超限止损、`stop_detail` 携带收敛语。
+
+## 1.3.7 — 未发布（工具调用预算自适应 + 模型设置：删除供应商）
+
+- **工具调用预算自适应**：解决「仿真迭代跑到一半预算被掐断」的问题，四项联动——
+  - 默认预算 `max_tool_steps` 30 → **60**（`config.example.ini` 与新装模板同步）。
+  - **仿真轮自动延长**：预算自然耗尽时，若本轮真实跑过仿真（`sim_ok+sim_failed ≥ 1`，说明已进入「调参 → 仿真 → 读数」迭代区），自动延长 `budget_extend_steps=20` 步继续迭代（一轮最多 `budget_extend_max=1` 次，`budget_auto_extend` 可关），并注入「预算延长」提示 + 通知；重算预警阈值，两级提醒允许在新阈值处再触发。非仿真轮行为不变（用尽即总结收尾）。
+  - **强提醒后物理裁剪工具表**：剩约 10% 步的强提醒触发后，纯枚举/检索类工具（`list_* / search_* / inspect_*` 等 15 个）从请求工具表中移除，收尾阶段只能基于已有信息收敛，无法再开新探索（`budget_prune_tools_on_hard` 可关；读数据类与全部写/仿真工具保留）。
+  - **可观测性**：`done` 事件 stats 新增 `steps_used / max_steps / finished_reason`（complete | interrupted | halt | budget | cancelled）与 `extended_steps`，预算耗尽一眼可辨。
+  - **双计数副预算**：stats 新增 `tool_calls_used / tool_calls_failed`（本轮实际执行的工具调用数，1 步可并行携带多个调用）；可选 `budget_max_tool_calls`（默认 0 不启用）按实际调用数设独立上限，与步数共用同一套「仿真轮自动续期」——调用数触发续期时步数与调用数两个上限同步延长。
 - **删除供应商**：模型设置页提供「删除供应商」按钮及确认框；删除通过独立、鉴权的 `POST /config/provider/delete` 执行，面板验证删除回执与完整模型列表后才报告成功。
 - 修复删除最后一个供应商后默认模型重新出现的问题，并阻止过期配置请求把已删除的供应商加回列表；编辑器切换后返回的删除结果不会清空当前编辑。
 - 旧后端不支持该接口时明确提示更新重启，不再把静默忽略请求当成成功，也不自动重试或终止正在运行的进程。

@@ -15,10 +15,13 @@ ADS Agent 是用户自行开发并使用的插件，源码随分发包提供。
 二、运行时依赖
 ================================================================================
 
-本插件的后端（backend/）**只使用 Python 标准库**，不安装任何 pip 包：
+本插件的后端（backend/）主体只使用 Python 标准库，不要求额外安装 pip 包：
 
     http.server, threading, json, urllib, configparser, logging,
     logging.handlers, xml.etree.ElementTree, secrets, hmac, ctypes, winreg 等
+
+其中优化代理模型（backend/gp_surrogate.py）与线性快评求解器（backend/linsolve.py）
+使用 numpy（ADS 自带 Python 已内置；脱离 ADS 单独运行离线测试时需安装 numpy）。
 
 ADS 端插件（addon/ads_agent/）在 ADS 进程内运行，依赖以下**由 ADS 提供**的组件：
 
@@ -51,6 +54,10 @@ ADS 端插件（addon/ads_agent/）在 ADS 进程内运行，依赖以下**由 A
 ADS 端的 API 用法参考了 ADS 2027 自带的示例代码与官方文档
 （例如 doc/python/dds/examples/app/ex_addon.py），属于参考其**用法**，
 未复制其代码。
+
+可选扩展计算器由用户单独安装。rftools-mcp（作者 rftools.io）通过 stdio
+与插件通信，npm 包自述许可为 MIT。详细安装步骤见《安装说明》。
+https://www.npmjs.com/package/rftools-mcp
 
 ================================================================================
 五、构建打包时的依赖（不随分发包发布）

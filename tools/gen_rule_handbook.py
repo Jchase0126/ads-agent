@@ -2,7 +2,7 @@
 """从 schematic_rules.py 生成《原理图建图规则手册》。
 
 手册不手写 —— 手写的文档必然与规则表脱节。这里直接读规则表，产出
-``docs/原理图建图规则手册.md``：
+``docs/rules/原理图建图规则手册.md``：
 
 * 阶段流水线：每个阶段能拦住什么、靠哪条规则；
 * 规则总表：编号 / 名称 / 严重级 / 阶段 / 判定原语 / 代码位置 / 测试 / 提示词；
@@ -12,7 +12,7 @@
 用法::
 
     python tools/gen_rule_handbook.py           # 只打印统计
-    python tools/gen_rule_handbook.py --write   # 写 docs/原理图建图规则手册.md
+    python tools/gen_rule_handbook.py --write   # 写 docs/rules/原理图建图规则手册.md
 """
 
 import io
@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.join(ROOT, "addon", "ads_agent"))
 
 import schematic_rules as SR  # noqa: E402
 
-OUT = os.path.join(ROOT, "docs", "原理图建图规则手册.md")
+OUT = os.path.join(ROOT, "docs", "rules", "原理图建图规则手册.md")
 
 STAGE_ORDER = [SR.STAGE_ENTRY, SR.STAGE_LAYOUT, SR.STAGE_PLAN,
                SR.STAGE_WRITE, SR.STAGE_VERIFY, SR.STAGE_SIM]
@@ -239,7 +239,7 @@ def build():
         "```",
         "build_schematic 阶段          规则表里的阶段常量",
         "  入参校验                    STAGE_ENTRY   → R-19/R-20/R-21",
-        "  auto 布局                   STAGE_LAYOUT  → R-30..R-35（只描述摆法）",
+        "  auto 布局                   STAGE_LAYOUT  → R-30..R-39（只描述摆法）",
         "  走线规划 plan_wire_routes   STAGE_PLAN    → 硬规则，静态引脚偏移",
         "  写入 _route_clear/_wire_*   STAGE_WRITE   → 硬规则，实测引脚",
         "  保存后复核 _geometry_report STAGE_VERIFY  → 硬规则 + 仅落盘可判的项",

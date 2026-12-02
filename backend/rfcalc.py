@@ -1725,7 +1725,7 @@ def z_unnormalize(zn_re, zn_im, z0=50.0):
 
 
 # ---------------------------------------------------------------------------
-# 器件热设计 Device Thermal（AppCAD 4.00 实机定标，见 docs/RF计算器与对拍清单.md）
+# 器件热设计 Device Thermal（AppCAD 4.00 实机定标，见 docs/specs/RF计算器与对拍清单.md）
 # 实测锚点（AppCAD，Tcase=25/θjc=220/θca=22/Vin=3V/Iin=42mA/Pin=2.1dBm/Pout=14.2dBm
 # → Tj=47/Ta=23/Pdc=126mW/ΣPrf=24.7mW/Pdiss=101.3mW）：
 #   Pdc(mW)  = Vin(V)·Iin(mA)
@@ -2414,7 +2414,7 @@ def _detector_core(t_c, rs_ohm, io_ua, eg_ev, iso_ua, n_ideal, z0, rm_ohm,
       ``Vo0 = Iso·Rv``（**视频输出节点**的偏置电平，小信号页用它，
       键名 vo0_v）。两者物理位置不同，不可互换。
 
-    **AppCAD 4.00 实机定标（2026-10-30 采集，见 docs/RF计算器与对拍清单.md）**：
+    **AppCAD 4.00 实机定标（2026-10-30 采集，见 docs/specs/RF计算器与对拍清单.md）**：
     两页（大信号 Rs=9Ω/n=1.08/Iso=500µA → Rv=53.642Ω；小信号 Rs=6Ω/n=1.15/
     Iso=0/Is=0.06µA → Rv=476021.321Ω）反解出的等效热电压**完全一致**
     ``Rv·(Is+Iso)/n = 0.0248358 V``（≈288.2 K），而两页显示的 ``Λ`` 都是

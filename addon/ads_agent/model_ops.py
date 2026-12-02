@@ -2506,7 +2506,7 @@ def open_vendor_palette(args: dict, ctx=None) -> dict:
 
     # ---- 6) boot.loaded / palette_groups / registered_components -----------
     # 判据用**确定性 AEL 探测**（mechanism-scout 实机实测，见
-    # docs/原生列表_机制核实_2026-10-09.md §1/§3/§4）：
+    # docs/specs/原厂模型原生列表说明.md）：
     #   * dm_find_item_definition("<lib>:<cell>") 非空 -> 该元件已在 ADS 注册
     #   * deitem_get_visible_palette_name(win, lib, cell) 非 None -> 其 palette 分组
     #   * boot 的全局 decl 变量**不可**作为加载判据（实测找不到但元件/palette

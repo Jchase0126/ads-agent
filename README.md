@@ -2,12 +2,12 @@
 
 在 Keysight PathWave ADS 内运行的 AI 助手插件：聊天、原理图自动建图、仿真、射频审查和设计指标评估。
 
-[下载安装包](https://github.com/Jchase0126/ads-agent/releases) · [安装说明](docs/安装说明.md) · [更新记录](CHANGELOG.md) · [开发与发布](docs/版本迭代与发布.md)
+[下载安装包](https://github.com/Jchase0126/ads-agent/releases) · [安装说明](docs/guides/安装说明.md) · [更新记录](CHANGELOG.md) · [开发与发布](docs/releases/版本迭代与发布.md)
 
 > 支持范围：Windows x64。**ADS 2027 为已实机验收基线；ADS 2024–2026 为
 > 实验性适配（已完成官方文档研究与离线验证，未实机验证）**，写/建图/仿真
 > 需按版本显式开启。不支持 32 位 Windows。详见
-> [兼容性矩阵](docs/兼容性矩阵.md) 与 [版本证据报告](docs/版本证据报告.md)。
+> [兼容性矩阵](docs/compat/兼容性矩阵.md) 与 [版本证据报告](docs/compat/版本证据报告.md)。
 > 当前提供 ZIP + BAT 安装入口；EXE/MSI 图形安装程序和插件内自动更新尚未实现。
 
 ## 安装
@@ -36,7 +36,7 @@ GitHub 自动提供的 `Source code` ZIP 是开发源码，安装请使用 `ADSA
 - 上传原厂模型 ZIP 并在确认后导入；模型库备份到共享 `libraries` 文件夹（可在设置 `[models] library_root` 指定绝对目录），可从其他工作区检索并导入。
 - 在聊天中上传 PDF 数据手册；原 PDF 按 SHA-256 存档，提取文本后随本轮对话发送，扫描件和无法识别字体会明确提示。
 - 按手册 ID 查询完整的已提取文本，保存带原文证据和 SI 单位的参数记录；基础 R/L/C 可生成新 cell 的等效测试电路方案。
-- PDF 建模产物可发布到器件模型库（`libraries/devices/`）：原子发布、内容指纹去重、不可变版本；后续按型号检索、导入当前工作区并生成可放置元件（子电路 + 层次引脚 + symbol 视图）。未验证模型只能标为 candidate。详见 [数据手册建模说明](docs/数据手册建模说明.md) 与 [器件模型库阶段推进记录](docs/器件模型库阶段推进记录_2026-10-19.md)。
+- PDF 建模产物可发布到器件模型库（`libraries/devices/`）：原子发布、内容指纹去重、不可变版本；后续按型号检索、导入当前工作区并生成可放置元件（子电路 + 层次引脚 + symbol 视图）。未验证模型只能标为 candidate。详见 [数据手册建模说明](docs/guides/数据手册建模说明.md)。
 - 在聊天中按厂商型号搜索模型，查看模型信息并验证 ADS 挂接结果。
 - RF 计算器窗口（`Tools ▸ ADS Agent ▸ RF 计算器…`）：版式
   版式参考网上资源绘制（黄底计算页/白底偏置页/NoiseCalc 栅格页
@@ -46,13 +46,20 @@ GitHub 自动提供的 `Source code` ZIP 是开发源码，安装请使用 `ADSA
   集总元件巴伦、器件热设计、SPCS、标准值/工程常数/复数运算共 29 页。
   引擎 `backend/rfcalc.py` 纯标准库、SI 单位、公式出处见源码；版式与功能
   参考网上资源，公式均出自公开文献（无任何代码派生），
-  数值对比见 [RF 计算器与对拍清单](docs/RF计算器与对拍清单.md)。
+  数值对比见 [RF 计算器与对拍清单](docs/specs/RF计算器与对拍清单.md)。
 - 保存项目会话；本机服务采用随机令牌和实例身份校验。
 - **长计算不再卡界面（`run_compute`）**：数值优化、曲线拟合、大规模参数
   扫描/搜索和纯数据文件处理由 Agent 放进**后端的独立计算子进程**执行，
   不占 ADS 主线程；长计算期间界面保持响应，作业可查状态、可取消、可超时
   回收。`run_python` 仍然保留，但只用于短 ADS 对象操作 —— 它在 ADS 主线程
   同步执行且无法安全中断，长计算会把界面冻结到脚本结束。
+- **结构化优化回路（`run_optimization`）**：参数优化不再靠模型反复改值凑优
+  —— 定义参数空间（上下限/单位/log 维）、目标与约束后一次性提交作业
+  （sweep / random / bayes + GP 代理模型选点，纯 numpy），后台编排执行，
+  每个点仍过确定性指标闸门与三账校验；中途可停（已完成点保留，partial
+  如实标记），代理预测值不得当仿真结论，最优值必须新鲜复核。数据侧把每个
+  可信仿真点存进训练点表，为后续代理模型加速打地基。接口契约见
+  [优化回路接口契约](docs/specs/优化回路接口契约.md)。
 
 例如：读取当前设计的 VAR 变量；修改偏置电阻并仿真 S 参数；评估 2.3–2.5 GHz 内增益和 S11。
 LLM 提供设计与指标定义，实测值和判定由数据评估代码计算。
@@ -72,7 +79,7 @@ LLM 提供设计与指标定义，实测值和判定由数据评估代码计算�
 `ADS_AGENT_WORKSPACE_ROOT` → 最近工作区的父目录 → 数据根目录下的 `workspaces`
 （默认 `%LOCALAPPDATA%\ADSAgent\workspaces`）。最近工作区记录在
 `%LOCALAPPDATA%\ADSAgent\recent_workspaces.json`。失败会按原因如实说明，
-详见 [工作区创建与打开使用说明](docs/工作区创建与打开_使用说明_2026-11-04.md)。
+详见 [工作区创建与打开使用说明](docs/guides/工作区创建与打开.md)。
 
 ## 长计算、停止与超时
 
@@ -83,6 +90,7 @@ LLM 提供设计与指标定义，实测值和判定由数据评估代码计算�
 | ADS 主线程（`run_python` / 建图 / 仿真提交） | ADS 对象读写等短操作 | 不能中断；已在跑就等它收尾 |
 | 独立计算子进程（`run_compute`） | NumPy/SciPy 优化、拟合、搜索、数据文件处理 | 能：协作取消 → 宽限 → 结束进程树 |
 | 仿真后台线程（`run_simulation`） | ADS 仿真 | **仿真进程可取消**（见下）；网表生成阶段不可中断 |
+| 优化编排线程（`run_optimization`） | 参数优化作业（sweep/random/bayes + GP 代理） | 能：点间协作取消（已完成点保留，partial 如实标记） |
 
 - **停止按钮**：面板用本轮 `turn_id` 调 `/chat/cancel`，后端立刻不再发起新的
   模型请求和工具派发，把取消传播到本轮登记的每个作业（`job_id` 在派发**前**
@@ -99,8 +107,9 @@ LLM 提供设计与指标定义，实测值和判定由数据评估代码计算�
   `subprocess.check_call`），这是插件接管子进程实现的能力；网表生成阶段仍在
   主线程、仍不可中断。
 - **超时**：客户端等待超时只结束等待，作业状态仍可查询；执行预算到期由
-  计算管理器终止 worker 并标记 `timed_out`。超时或取消后不会自动重做尚未确认
-  结束的写入。
+  计算管理器终止 worker 并标记 `timed_out`。`run_optimization` 达到后端等待上限时
+  会请求取消。正在执行的步骤按自身取消边界收尾，已完成的点保留，后续点停止派发。
+  超时或取消后不会自动重做尚未确认结束的写入。
 - **健康检查**：`/health` 同时给出 HTTP 是否可达、GUI 心跳年龄
   （`gui_heartbeat_age_ms` / `heartbeat_stale`）、排队数、执行中作业、取消中
   或等待回收的作业。心跳陈旧只说明主线程**疑似**阻塞，不等于死锁。
@@ -120,17 +129,15 @@ ADS 进程（2024–2027，Windows x64）
 ```
 
 ```text
-addon/ads_agent/       ADS 插件入口、面板、工具服务和设计操作
-backend/              对话循环、接口、路径、实例、指标评估和计算作业管理
-  compute_manager.py    计算作业排队 / 取消 / 预算 / 进程树回收
-  compute_worker.py     计算子进程运行时（run_compute 的执行体）
-tests/                离线回归测试与电路用例
-release_manifest.py   运行文件打包白名单
-install_addon.py      安装、部署、注册、升级和卸载
-config.example.ini    不带密钥的配置模板
-tools/build_release.py 可重复构建 ZIP
-.github/workflows/    离线 CI 和版本标签发布
-docs/                 使用、技术和版本发布说明
+addon/ads_agent/       ADS 进程内插件（入口/工具服务/建图/UI/DDS/RF计算器）
+backend/               本地 Python 后端（对话循环/快评/优化回路/建模/接口）
+docs/                  分类文档（guides / rules / specs / compat / releases）
+tests/                 离线回归测试（按域分类）+ fixtures/ + probes/
+tools/                 打包、规则手册/模板生成与实机探针脚本
+release_manifest.py    运行文件打包白名单
+install_addon.py       安装、部署、注册、升级和卸载
+config.example.ini     不带密钥的配置模板
+.github/workflows/     离线 CI 和版本标签发布
 ```
 
 ## 开发与验证
@@ -149,7 +156,7 @@ Python 3.12 和 3.14 用于 GitHub 离线 CI，UI 测试使用 offscreen 模式�
 
 修改 `backend/paths.py` 中的 `PLUGIN_VERSION`，更新 `CHANGELOG.md` 和 `docs/releases/<版本>.md`。
 合入 `master` 后推送对应 `v<版本>` 标签，Actions 自动测试并构建 ZIP、SHA-256 校验文件和草稿 Release。
-完成实机验收、核对附件后发布草稿。详见 [版本迭代与发布](docs/版本迭代与发布.md)。
+完成实机验收、核对附件后发布草稿。详见 [版本迭代与发布](docs/releases/版本迭代与发布.md)。
 
 工程发布流程已经提供；自动更新插件需要后续另行实现。
 
@@ -159,7 +166,7 @@ Python 3.12 和 3.14 用于 GitHub 离线 CI，UI 测试使用 offscreen 模式�
 适配（未实机验证，写入类功能需按版本显式开启）**；不支持 32 位 Windows。
 跨机器安装、多个 ADS 实例并行操作尚未完成验收；多版本安装（分别注册、
 互不覆盖）已实现，但"多版本可安装"不等于"多实例可并行运行"。
-逐功能状态见 [兼容性矩阵](docs/兼容性矩阵.md)。
+逐功能状态见 [兼容性矩阵](docs/compat/兼容性矩阵.md)。
 历史交付记录报告本机 ADS 2027 实机验收通过；本次跨版本改造未重复运行
 ADS 2027 的完整实机验收（实机环境核查与全部离线回归已通过）。
 
@@ -167,4 +174,4 @@ ADS 2027 的完整实机验收（实机环境核查与全部离线回归已通�
 第三方运行组件说明见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)。
 
 
-模型导入、建图、仿真、验证与发布统一遵守 [模型与仿真调用行为规则](docs/模型与仿真调用行为规则.md)（2026-10-31 更新）。
+模型导入、建图、仿真、验证与发布统一遵守 [原理图建图与射频仿真规范](docs/rules/原理图建图与射频仿真规范.md)。
