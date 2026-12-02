@@ -32,6 +32,7 @@ import re
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(HERE)
@@ -373,6 +374,65 @@ class TestDegenerateInputs(unittest.TestCase):
     def test_nonfinite_y_rejected(self):
         model = gp.fit([[0.0], [1.0], [2.0]], [1.0, float("nan"), 3.0])
         self.assertTrue(model["degraded"])
+
+    # ---- 2026-12-02 CI 回归：numpy 2.x 的 LAPACK 对含 NaN 的矩阵做 Cholesky
+    # 不抛错、直接返回含 NaN 的因子；1.26 会抛 LinAlgError。下面四条不依赖
+    # 本机 LAPACK 的报错行为，把"非有限值必须落 degraded"钉死。----
+
+    def test_nonfinite_x_rejected_explicitly(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            model = gp.fit([[bad, 0.0], [1.0, 1.0]], [1.0, 2.0])
+            self.assertTrue(model["degraded"], f"X 含 {bad} 必须 degraded")
+            self.assertIn("X", str(model["error"]))
+            self.assertIsNone(model["alpha"])
+            _mean, std = gp.predict(model, [[0.5, 0.5]])
+            self.assertEqual(std, [float("inf")])
+
+    def test_cholesky_nan_factor_counts_as_failure(self):
+        # 无论本机 LAPACK 抛错还是返回 NaN 因子，_chol 都必须报失败。
+        L, jitter = gp._chol(np.array([[np.nan, 0.0], [0.0, 1.0]]))
+        self.assertIsNone(L)
+        self.assertIsNone(jitter)
+        good_L, good_jitter = gp._chol(np.array([[2.0, 0.3], [0.3, 2.0]]))
+        self.assertIsNotNone(good_L)
+        self.assertGreater(good_jitter, 0.0)
+
+    @staticmethod
+    def _silent_cholesky_factory():
+        """模拟"不报错的 LAPACK"：含非有限值的矩阵照样返回（含 NaN 的）因子。"""
+        real = np.linalg.cholesky
+
+        def _silent(a):
+            a = np.asarray(a, dtype=float)
+            if np.all(np.isfinite(a)):
+                return real(a)
+            return np.where(np.isfinite(a), real(np.where(np.isfinite(a), a, 1.0)), np.nan)
+
+        return _silent
+
+    def test_fit_degrades_when_cholesky_is_silent_about_nan(self):
+        real_kernel = gp._kernel
+
+        def nan_kernel(A, B, ell, amp2):
+            K = real_kernel(A, B, ell, amp2)
+            K[0, 0] = np.nan
+            return K
+
+        with patch.object(gp, "_kernel", nan_kernel), \
+                patch.object(np.linalg, "cholesky", self._silent_cholesky_factory()):
+            model = gp.fit([[0.0, 0.0], [1.0, 1.0], [2.0, 0.5]], [0.1, 0.9, 0.4])
+        self.assertTrue(model["degraded"])
+        self.assertIn("Cholesky", str(model["error"]))
+        self.assertIsNone(model["alpha"])
+
+    def test_fit_degrades_when_alpha_is_not_finite(self):
+        with patch.object(gp, "_chol_solve",
+                          lambda L, b: np.full(np.asarray(b).shape, np.nan)):
+            model = gp.fit([[0.0], [1.0], [2.0]], [0.0, 1.0, 2.0])
+        self.assertTrue(model["degraded"])
+        self.assertIn("alpha", str(model["error"]))
+        _mean, std = gp.predict(model, [[0.5]])
+        self.assertEqual(std, [float("inf")])
 
     def test_next_batch_degenerate_payloads(self):
         out = gp.next_batch({})  # 全缺键

@@ -118,9 +118,16 @@ def _chol(K):
     eye = np.eye(n)
     for _ in range(_JITTER_TRIES):
         try:
-            return np.linalg.cholesky(K + jitter * eye), float(jitter)
+            L = np.linalg.cholesky(K + jitter * eye)
         except np.linalg.LinAlgError:
             jitter *= 10.0
+            continue
+        # 含 NaN/Inf 的矩阵并非处处抛错：numpy 2.x 的 Windows 轮子（新版
+        # LAPACK）会不报错地返回含 NaN 的因子（2026-12-02 CI 实测；1.26 会抛）。
+        # 这种"成功"同样是失败，不能放行给 solve。
+        if bool(np.all(np.isfinite(L))):
+            return L, float(jitter)
+        jitter *= 10.0
     return None, None
 
 
@@ -139,8 +146,9 @@ def _log_ml(L, yc):
     if not np.all(np.isfinite(a)):
         return float("-inf")
     # slogdet(L) 给的是 log|L| = ½·log|K̃|；完整的 logdet(K̃) = 2·log|L|
+    # sign 为 NaN 时 `sign <= 0` 不成立，必须写成 `not (sign > 0)` 才拦得住。
     sign, logdet_L = np.linalg.slogdet(L)
-    if sign <= 0:
+    if not (sign > 0) or not math.isfinite(float(logdet_L)):
         return float("-inf")
     logdet_k = 2.0 * float(logdet_L)
     n = float(yc.shape[0])
@@ -232,7 +240,11 @@ def fit(X, y, *, log_dims=[]):
 
     if not np.all(np.isfinite(yv)):
         return _mark_degraded(model, "fit: y 含非有限值（NaN/Inf），拒绝拟合")
-    # X 的 NaN/Inf 不在此处拦截：核矩阵会出现 NaN → Cholesky 失败 → 自然落入 degraded。
+    # X 的 NaN/Inf 必须在这里显式拦截。原先指望"核矩阵含 NaN → Cholesky 抛错
+    # → 自然落入 degraded"，但 numpy 2.x 的 LAPACK 对含 NaN 的矩阵不抛错，
+    # 会返回含 NaN 的因子并一路算出 NaN 的 alpha（2026-12-02 CI 实测）。
+    if not np.all(np.isfinite(Xm)):
+        return _mark_degraded(model, "fit: X 含非有限值（NaN/Inf），拒绝拟合")
 
     var_y = float(np.var(yv))
     amp2 = max(var_y, 1e-12)                 # 信号方差（y 全常数时几乎为 0 → 后验均值常数）
@@ -262,6 +274,9 @@ def fit(X, y, *, log_dims=[]):
         alpha = _chol_solve(L, yc)
     except np.linalg.LinAlgError:
         return _mark_degraded(model, "fit: alpha 求解失败")
+    # solve 对病态/含非有限值的三角阵同样可能不抛错而给出 NaN（见 _chol 注释）。
+    if not np.all(np.isfinite(alpha)):
+        return _mark_degraded(model, "fit: alpha 含非有限值（数值不稳），拒绝拟合")
 
     model.update({
         "alpha": alpha,
