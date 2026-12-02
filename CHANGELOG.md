@@ -44,6 +44,12 @@
 ### 工程结构、测试与发布质量门禁
 - **文档与测试重组**：`docs/` 整理为 `guides` / `rules` / `specs` / `compat` / `releases` 五类子目录并新增 `docs/README.md`；`tests/` 重组为 `core` / `models` / `opt` / `rf` / `schematic` / `ui` 六域（`tests/run_tests.py` 共登记 135 套离线测试，补齐 `tests/__init__.py`）；清理废弃 `addon/ads_agent/registration.py` 与早期一次性探测/验证脚本。
 - **发布与安全守卫**：`install_addon.py` 新增本地模块 AST 导入检查防漏登记；`tools/build_release.py` 强化凭据与配置模板按行扫描（覆盖多密钥形态、profiles 内嵌 `api_key` 与 `paths.py` 兜底骨架）；CI 工作流补齐 `numpy` 依赖。
+
+### 发布前修复（2026-12-02，首个 v1.4.0 标签的 Release 工作流在离线回归阶段失败后修复）
+- **GP 代理模型（`backend/gp_surrogate.py`）**：numpy 2.x 的 Windows 轮子对含 NaN 的矩阵做 Cholesky 不再抛错，而是返回含 NaN 的因子；旧实现指望"抛错后落入退化"，结果把算出 NaN 的模型当成正常模型（numpy 1.26 会抛错，所以本地绿、CI 红）。现在 `fit` 对含 NaN/Inf 的 X 直接判退化（与 y 同口径），Cholesky 因子与 alpha 的非有限值一律按退化处理。
+- **NetlistInclude 路径判定（`addon/ads_agent/model_ops.py`）**：工作区经别名给出时（8.3 短名、junction、符号链接），旧实现只对文件一侧取真实路径，把同一个目录判成"工作区之外"，把绝对路径写进 IncludeFiles，ADS 再拼一次工作区根目录后仿真报文件不存在。现在两端都取真实路径再比较。
+- **CI 依赖与预期跳过**：`ci.yml` / `release.yml` 补装 `scipy` 与 `pymupdf`（此前 6 个套件因缺依赖失败）。测试骨架新增"显式声明的预期跳过"：只有被 `ADS_AGENT_TEST_EXPECT_SKIP` 点名、且 `skip(..., needs=...)` 标记对得上的跳过才放行（用于托管 runner 上没有 ADS 2027 解释器的用例），放行也照旧写明"未验证、不计入通过"；缺依赖这类未打标记的跳过照旧判失败，开发机口径不变。
+- **测试配置隔离**：测试骨架把配置文件钉进隔离数据目录，测试不再回退读写开发检出仓库根的旧 `config.ini`（此前 `models.library_root` 会在测试进程之间串掉，全量回归偶发失败，旧配置也被改写）。
 - 详见 [docs/releases/1.4.0.md](docs/releases/1.4.0.md)。
 
 ## 1.3.6 — 2026-11-04（对话式新建/打开工作区 + 顶栏更新入口改版 + 上下文用量环）
