@@ -172,6 +172,42 @@ class IncludesTest(unittest.TestCase):
                                  "models/VendorKit/circuit/models/encode.net"])
         self.assertEqual(out["problems"], [])
 
+    # ---- 2026-12-02 CI 回归 ----
+
+    def test_workspace_reached_through_path_alias_still_gets_relative_path(self):
+        """工作区"给出来的拼写"与文件 realpath 不同时，仍必须写相对路径。
+
+        GitHub 托管 runner 的 TEMP 是 8.3 短名（``C:\\Users\\RUNNER~1\\...``）：
+        工作区按短名给出、模型文件按 realpath 给出，旧实现只 realpath 了一侧，
+        把同一个目录判成"工作区之外"，于是把绝对路径写进 IncludeFiles ——
+        ADS 再拼一次根目录，仿真报文件不存在。本机不一定开了 8.3 短名，
+        用 junction 别名复现同一机制。
+        """
+        try:
+            import _winapi
+        except ImportError:
+            self.skipTest("需要 Windows junction 复现路径别名")
+        alias = Path(self.tmp.name) / "alias"
+        _winapi.CreateJunction(self.tmp.name, str(alias))
+        try:
+            alias_ws = alias / "wrk"
+            self.assertNotEqual(os.path.realpath(str(alias_ws)), str(alias_ws))
+            rel = model_ops._include_entry_path(str(alias_ws), str(self.encode.resolve()))
+            self.assertEqual(rel, "models/VendorKit/circuit/models/encode.net")
+
+            inc = make_inst("INC1", "ads_simulation", "NetlistInclude",
+                            {"IncludeFiles": [["", ""]], "IncludePath": [""]})
+            design = self.design_with(make_inst("Lm", "Vendor", "DUT"), inc)
+            with patch.object(model_ops, "_library_for", return_value=self.cells("Vendor_Include")):
+                out = model_ops.prepare_design_dependencies(design, str(alias_ws), place_includes=True)
+            entries = model_ops._include_pairs(inc.parameters[0].value)
+            self.assertEqual([e[0] for e in entries],
+                             ["models/VendorKit/circuit/models/encode.net"])
+            self.assertEqual(out["include_files"], [str(self.encode.resolve())])
+            self.assertEqual(out["problems"], [])
+        finally:
+            os.rmdir(str(alias))  # 只摘掉 junction 本身，目标目录由 tearDown 清理
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

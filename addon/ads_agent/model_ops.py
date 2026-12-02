@@ -349,13 +349,27 @@ def _include_entry_path(ws_path: str, path: str) -> str:
     file = str(path or "").strip().strip('"')
     if not file:
         return ""
+    # "在不在工作区内"必须拿两端的真实路径来比（展开 8.3 短名 / junction /
+    # 符号链接，统一成磁盘上的真实拼写）。只 realpath 文件一侧不够：工作区
+    # 经别名给出时（GitHub 托管 runner 的 TEMP 就是 ``RUNNER~1`` 短名），
+    # 同一个目录会因拼写不同被判成"工作区之外"，于是把绝对路径写进
+    # IncludeFiles —— 正是上面说的那种仿真报文件不存在。
+    file_real, ws_real = _real_path(file), _real_path(ws_path)
     try:
-        rel = os.path.relpath(file, ws_path)
+        rel = os.path.relpath(file_real, ws_real)
     except ValueError:
         return file
-    if rel.startswith("..") or os.path.isabs(rel):
+    if rel == ".." or rel.startswith(".." + os.sep) or os.path.isabs(rel):
         return file
     return rel.replace("\\", "/")
+
+
+def _real_path(path):
+    """尽量展开成真实路径；展不开（异常）就退回绝对路径，绝不抛出。"""
+    try:
+        return os.path.realpath(str(path or ""))
+    except (OSError, ValueError):
+        return os.path.abspath(str(path or ""))
 
 
 def _resolve_include_path(ws_path: str, path: str) -> str:
