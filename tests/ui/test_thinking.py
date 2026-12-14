@@ -6,13 +6,13 @@
 * llm.chat_stream：SSE 解析、reasoning 增量回调、400 自动去参降级重试、
   tool_calls 增量拼装、usage 取收尾块；chat() 为其便捷封装
 * agent.Turn：思考增量实时发 reasoning_delta（每步首个带 first=True），
-  无思考则无事件；思考不回填 messages
+  无思考则无事件；同轮工具调用保留推理字段
 * 面板：增量驱动「思考」折叠行实时生长（原文保留），tool_call 只计数；
   旧条目（只有 events）回退显示
 
 运行::
 
-    python tests/test_thinking.py
+    python tests/ui/test_thinking.py
 """
 
 import json
@@ -95,7 +95,7 @@ def test_chat_stream_reasoning_fallback_and_assembly():
                                      on_reasoning=got.append)
         eq(got, ["先读工作区", "再列设计"], "思考增量逐块回调")
         eq(msg.get("content"), "好", "正文拼装完整")
-        ok("reasoning_content" not in msg, "思考不拼进 message")
+        eq(msg.get("reasoning_content"), "先读工作区再列设计", "同轮推理片段拼装")
         eq(usage.get("completion_tokens"), 4, "usage 取收尾块")
         eq(len(_SEEN_BODIES), 2, "400 后降级重试了一次")
         eq(_SEEN_BODIES[0].get("thinking"), {"type": "enabled"}, "首次请求带 thinking")
@@ -176,6 +176,48 @@ def test_turn_without_reasoning_emits_nothing():
     ok(not [e for e in events if e["type"] == "reasoning_delta"],
        "无思考内容时不发 reasoning_delta")
     ok("done" in [e["type"] for e in events], "轮次正常结束")
+
+
+def test_turn_passes_reasoning_content_back_on_tool_calls():
+    import agent
+    from unittest.mock import patch
+
+    requests = []
+    history = [{"role": "user", "content": "查工作区"}]
+
+    def fake_stream(cfg, messages, **kwargs):
+        requests.append(list(messages))
+        if len(requests) == 1:
+            return {"role": "assistant", "content": "", "reasoning_content": "step",
+                    "tool_calls": [{"id": "a", "type": "function", "function": {
+                        "name": "get_workspace_info", "arguments": "{}"}}]}, None
+        return {"role": "assistant", "content": "done"}, None
+
+    with patch.object(agent.llm, "chat_stream", fake_stream), patch.object(
+            agent.Turn, "_dispatch_tool", return_value=("ok", True)):
+        agent.Turn({"llm_model": "m", "max_tool_steps": 3}, history).run(lambda e: None)
+    eq(len(requests), 2)
+    eq(requests[1][-2].get("reasoning_content"), "step", "工具步骤回传思考")
+    eq(requests[1][-1]["role"], "tool")
+    eq(history, [{"role": "user", "content": "查工作区"}])
+
+
+def test_segment_context_preserves_reasoning_and_excludes_old_turn_assistants():
+    import agent
+
+    request = {"role": "user", "content": "当前需求"}
+    turn = agent.Turn({"llm_model": "m", "context_budget_chars": 30000}, [request])
+    turn._request_msgs = [request]
+    prior = {"role": "assistant", "content": "旧答复"}
+    step = {"role": "assistant", "content": "", "reasoning_content": "step",
+            "tool_calls": [{"id": "a", "type": "function", "function": {
+                "name": "get_workspace_info", "arguments": "{}"}}]}
+    result = {"role": "tool", "tool_call_id": "a", "content": "ok"}
+    messages = [{"role": "system", "content": "system"},
+                {"role": "user", "content": "old" * 12000}, prior, request, step, result]
+    fitted, _ = turn._segment_context(messages, lambda e: None)
+    eq(fitted[-3:], [request, step, result], "仅当前轮工具步骤位于本轮需求之后")
+    ok(prior not in fitted, "旧答复不应作为 assistant 重新插入")
 
 
 # ---------------- 面板：增量驱动折叠行 ----------------

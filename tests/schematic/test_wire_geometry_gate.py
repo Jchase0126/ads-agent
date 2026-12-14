@@ -189,6 +189,26 @@ def test_geometry_report_flags_through_symbol():
        f"穿符号必须是 problem: {rep['problems'][:2]}")
 
 
+def test_pin_tap_is_local_shallow_and_direction_independent():
+    for vertical in (False, True):
+        def xy(x, y):
+            return (y, x) if vertical else (x, y)
+
+        for width, pin_y, allowed in ((0.5, 0, True), (0.8, 0, False), (0.4, 0.1, False)):
+            box = (*xy(-width / 2, -0.2), *xy(width / 2, 0.2))
+            inst = Inst("C1", "C", [Pin(1, *xy(0, pin_y))], bbox=box)
+            boxes = ads_ops._symbol_boxes(Design([inst]))
+            for direction in (1, -1):
+                points = [xy(-direction, 0), xy(direction, 0)]
+                # 同网端点恰好也在线上，不能据此豁免中间其他符号。
+                taps = points + [xy(0, 0)]
+                eq(ads_ops._route_clear(points, boxes, [], tap_pins=taps), allowed)
+                report = ads_ops._geometry_report(Design([inst], [Shape(pts=points)]))
+                eq(any("穿过元件 C1" in p for p in report["problems"]), not allowed)
+                eq(ads_ops._route_clear(points, boxes, [], tap_pins=points), False)
+                eq(ads_ops._route_clear(points, [("C1", box)], [], tap_pins=taps), False)
+
+
 def test_geometry_report_flags_t_without_pin():
     insts, shapes = _wilkinson_plain_t()
     shapes.append(Shape(pts=[(4, 0), (4, -8)]))    # 端点搭在横线中部，无引脚
@@ -495,6 +515,17 @@ def test_other_symbols_still_block_edge_hugging():
     raises(RuntimeError, lambda: ads_ops.wire_impl(d, [(3, 0), (3, -3.05)]),
            "擦别人符号边缘仍应拒绝")
     eq(d.wires, [])
+
+
+def test_saved_route_coverage_accepts_split_segments_and_rejects_gaps():
+    planned = [([(5, 0), (0, 0)], "N")]
+    d = Design(shapes=[Shape(pts=[(2, 0), (6, 0)]), Shape(pts=[(0, 0), (2, 0)])])
+    eq(ads_ops._geometry_report(d, planned)["problems"], [])
+    d.shapes[1] = Shape(pts=[(0, 0), (1, 0)])
+    contains(str(ads_ops._geometry_report(d, planned)["problems"]), "导线缺段")
+    d.shapes.append(Shape(bbox=(1, -1, 2, 1)))
+    report = ads_ops._geometry_report(d, planned)
+    contains(str(report["unverified"]), "无法确认")
 
 
 if __name__ == "__main__":

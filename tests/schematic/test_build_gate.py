@@ -439,7 +439,7 @@ def _run_gate_build(netlist_fn):
                               write_design if write else ro_design),
             mock.patch.object(ads_ops, "_close_design", lambda d: None),
             mock.patch.object(ads_ops, "_design_audit", lambda d: dict(audit)),
-            mock.patch.object(ads_ops, "_geometry_report", lambda d: dict(geo)),
+            mock.patch.object(ads_ops, "_geometry_report", lambda d, expected_routes=(): dict(geo)),
             mock.patch.object(ads_ops, "_gate_problems", lambda a, n: []),
             mock.patch.object(ads_ops, "_gate_warnings", lambda a: []),
         ]

@@ -1742,6 +1742,10 @@ def _load_dds_runner():
     return module
 
 
+class _ContextBudgetError(llm.LLMError):
+    """必要消息已超过上下文预算。"""
+
+
 class Turn:
     """One user turn: run the tool loop, yield events until done/error.
 
@@ -1845,6 +1849,7 @@ class Turn:
     def _context_size(messages: list) -> int:
         """Use the same accounting as context trimming (including message overhead)."""
         return sum(len(str(m.get("content") or ""))
+                   + len(str(m.get("reasoning_content") or ""))
                    + len(str(m.get("tool_calls") or "")) + 24 for m in messages)
 
     def _context_budget(self) -> int:
@@ -2021,69 +2026,71 @@ class Turn:
         """
         return self._apply_context_budget_sized(messages)[0]
 
+    def _context_parts(self, messages):
+        """按本轮需求切分，独立调用时从最后一组真实用户消息推断需求。"""
+        system = messages[:1] if messages and messages[0].get("role") == "system" else []
+        request = self._request_msgs
+        if not request:
+            def user(m):
+                return (m.get("role") == "user" and not str(m.get("content") or "")
+                        .startswith((HANDOFF_MARK, "【上下文压缩】")))
+            end = next((i + 1 for i in reversed(range(len(messages))) if user(messages[i])), 0)
+            start = end
+            while start and user(messages[start - 1]):
+                start -= 1
+            request = messages[start:end]
+        pinned = {id(m) for m in request}
+        start = next((i for i, m in enumerate(messages) if id(m) in pinned), len(system))
+        history = messages[len(system):start]
+        current = [m for m in messages[start:] if id(m) not in pinned]
+        return system, history, request, current
+
     def _apply_context_budget_sized(self, messages: list) -> tuple:
-        """预算清洗 + 一次体量统计（2026-11-28 F4）→ (messages, 发送体量)。
-
-        过去 run() 里同一步要三次全量扫描：预算内检查一遍、request_sizes
-        的 _context_size 一遍、estimate_request 内部一遍。这里把前两遍合并
-        成一次 —— 返回的 size 就是清洗后实际发出的 _context_size，调用方
-        直接用于 request_sizes，不再重算。
-        预算来自 config.ini [agent] context_budget_chars（字符数，默认 12 万）。
-        保留优先级：1) 系统提示；2) 第一条 user（用户的原始需求/设计引用）；
-        3) 从最新往前装到预算为止。被压缩的条数以一条 user 标记注明 ——
-        模型知道历史被压缩，不会假装记得。
-        """
+        """优先保留系统提示、本轮需求和结尾控制消息，余量留给最近操作和历史。"""
         budget = self._context_budget()
-        _size = self._context_size
+        size = self._context_size
         if budget <= 0:
-            return messages, _size(messages)
+            return messages, size(messages)
+        clean, dropped = _sanitize_tool_pairs(messages)
+        if dropped or len(clean) != len(messages):
+            messages = clean
+        used = size(messages)
+        if used <= budget:
+            return messages, used
 
-        if _size(messages) <= budget:
-            # 不压缩也要过一遍配对清洗：防御任何上游（历史恢复、并发追加）
-            # 带来的孤儿 tool 消息 —— 一次 400 就中断整轮对话，代价太高。
-            sanitized, dropped = _sanitize_tool_pairs(messages)
-            if dropped:
-                log.warning("上下文配对清洗：丢弃 %d 条孤儿/重复 tool 消息", dropped)
-                return sanitized, _size(sanitized)
-            return messages, _size(messages)
-
-        head, head_ids = [], set()
-        idx = 0
-        if messages and messages[0].get("role") == "system":
-            head.append(messages[0])
-            head_ids.add(id(messages[0]))
-            idx = 1
-        first_user = next((m for m in messages[idx:] if m.get("role") == "user"), None)
-        if first_user is not None:
-            head.append(first_user)
-            head_ids.add(id(first_user))
-
-        tail, remaining = [], budget - _size(head)
-        for m in reversed(messages):
-            if id(m) in head_ids:
-                continue
-            s = _size([m])
-            if remaining - s < 0:
+        system, history, request, current = self._context_parts(messages)
+        cut = len(current)
+        while cut and current[cut - 1].get("role") == "user":
+            cut -= 1
+        required = size(system + request + current[cut:])
+        if required > budget:
+            raise _ContextBudgetError(
+                f"系统提示、本轮需求及必要指令共 {required} 字符，超过上下文预算 {budget}。"
+                "请缩短本轮输入或调高 context_budget_chars。")
+        marker = [{"role": "user", "content": "【上下文压缩】部分历史或工具结果已省略。"}]
+        if required + size(marker) > budget:
+            marker = []
+        remaining = budget - required - size(marker)
+        i = cut
+        while i:
+            cost = size([current[i - 1]])
+            if cost > remaining:
                 break
-            tail.insert(0, m)
-            remaining -= s
-
-        n_dropped = len(messages) - len(head) - len(tail)
-        if n_dropped <= 0:
-            return messages, _size(messages)
-        marker = {
-            "role": "user",
-            "content": (f"【上下文压缩】为控制长度，中间 {n_dropped} 条较早的消息已省略；"
-                        "用户的原始需求和最近的操作/结果都完整保留，请基于它们继续。"),
-        }
-        # 压缩边界可能切断 assistant(tool_calls) 与其 tool 响应（预算从最新
-        # 往回收，assistant 被挤出而其响应留在尾部）—— 发出去就是 HTTP 400。
-        # 先修配对，孤儿 tool 一并计入省略数。
-        assembled, orphans = _sanitize_tool_pairs(head + [marker] + tail)
-        if orphans:
-            log.warning("上下文压缩边界切断了工具配对：丢弃 %d 条孤儿 tool 消息"
-                        "（总省略 %d 条）", orphans, n_dropped + orphans)
-        return assembled, _size(assembled)
+            remaining -= cost
+            i -= 1
+        while i < cut and current[i].get("role") == "tool":
+            remaining += size([current[i]])
+            i += 1
+        # 仅恢复完整的最近历史轮次，保持其位于本轮需求之前。
+        first = len(history)
+        for j in reversed(range(len(history))):
+            remaining -= size([history[j]])
+            if remaining < 0:
+                break
+            if history[j].get("role") == "user":
+                first = j
+        assembled = system + marker + history[first:] + request + current[i:]
+        return assembled, size(assembled)
 
     # ---- 上下文交接自动续跑（2026-11-29）---------------------------------
 
@@ -2099,6 +2106,8 @@ class Turn:
                 and self._context_size(messages) > budget):
             try:
                 return self._segment_context(messages, emit)
+            except _ContextBudgetError:
+                raise
             except Exception as e:  # noqa: BLE001 —— 交接失败退回旧压缩，不中断对话
                 log.warning("上下文交接失败，退回普通压缩: %s: %s", type(e).__name__, e)
         return self._apply_context_budget_sized(messages)
@@ -2106,10 +2115,8 @@ class Turn:
     def _segment_context(self, messages: list, emit) -> tuple:
         """上下文接近上限：把较早的操作整理成交接账本，带着账本自动续跑。
 
-        与旧压缩（_apply_context_budget_sized）的区别：
-        * 本轮的用户需求原样保留。旧压缩保的是会话第一条 user，那往往是
-          "当前工作区有哪些设计"这类与当前任务无关的话，真正的指标在中段
-          被删掉，而标记还写着"原始需求完整保留"；
+        与普通压缩一样保护本轮需求，额外保留交接信息：
+        * 旧轮消息仅进账本，压缩后顺序为系统提示、交接、本轮需求和本轮操作；
         * 被挤出的每一步都进账本（调用名、参数摘要、结果摘要），模型知道
           哪些事已经做过、得到了什么，不必重新摸索；
         * 本轮不结束，接着循环，用户不需要输入"继续"。
@@ -2128,23 +2135,19 @@ class Turn:
         if budget < 2000:
             # 预算小到连账本的说明头都放不下（只会在测试里出现）：走旧压缩
             return self._apply_context_budget_sized(messages)
-        head = []
-        if messages and messages[0].get("role") == "system":
-            head.append(messages[0])
-        head.extend(self._request_msgs)
-        head_ids = {id(m) for m in head}
-        # 已有的交接消息：条目已在账本里，这里不再占预算
-        head_ids |= {id(m) for m in messages
-                     if str(m.get("content") or "").startswith(HANDOFF_MARK)}
+        head, history, request, current = self._context_parts(messages)
+        def old_handoff(m):
+            return m.get("role") == "user" and str(m.get("content") or "").startswith(HANDOFF_MARK)
 
+        history = [m for m in history if not old_handoff(m)]
+        current = [m for m in current if not old_handoff(m)]
         capacity = self._handoff_capacity()
-        slack = max(capacity, budget // 4)          # 整理后留出的余量
-        limit = budget - _size(head) - slack        # 尾部 + 新账本的总预算
-        # 第一遍：按账本最大占用算尾部
+        slack = max(capacity, budget // 4)
+        limit = budget - _size(head) - _size(request) - slack
+        if limit < capacity:
+            return self._apply_context_budget_sized(messages)
         tail, remaining = [], limit - capacity
-        for m in reversed(messages):
-            if id(m) in head_ids:
-                continue
+        for m in reversed(current):
             s = _size([m])
             if remaining - s < 0:
                 break
@@ -2154,40 +2157,27 @@ class Turn:
         # 挤出，留着就是孤儿（HTTP 400）。先交给账本，第二遍会整组处理。
         while tail and tail[0].get("role") == "tool":
             tail.pop(0)
-        kept = head_ids | {id(m) for m in tail}
-        dropped = [m for m in messages if id(m) not in kept]
+        dropped = history + current[:len(current) - len(tail)]
         if not dropped:
             # 挤不出任何东西（本轮需求本身就超预算）：退回旧压缩，别空转
             log.warning("上下文溢出但没有可整理的消息（需求本身过大），退回普通压缩")
             return self._apply_context_budget_sized(messages)
 
         # 账本：记下每条消息产生了哪些条目，第二遍挪回消息时要对应去掉
-        ctx_new = [context for context, _ in _ledger_entries(dropped)]
-        ops_new = [operations for _, operations in _ledger_entries(dropped)]
-        self._handoff_context.extend(e for c in ctx_new for e in c)
-        self._handoff_entries.extend(e for o in ops_new for e in o)
-        handoff = self._build_handoff()
-
-        # 第二遍：账本实际占用比预留小，把放得下的最近消息整组挪回尾部
+        entries = _ledger_entries(dropped)
+        contexts = self._handoff_context + [e for c, _ in entries for e in c]
+        operations = self._handoff_entries + [e for _, o in entries for e in o]
+        handoff = self._build_handoff(contexts, operations)
         room = limit - _size(tail) - _size([handoff])
         i = len(dropped)
-        skipped_handoffs = 0
-        while i > 0:
+        # 第二遍只挪回本轮操作，避免旧轮 assistant 跑到本轮需求之后。
+        while i > len(history):
             j = i - 1
-            if str(dropped[j].get("content") or "").startswith(HANDOFF_MARK):
-                # 旧的交接消息：条目已并入账本（与上面 head_ids 的"已有交接
-                # 消息不占预算"是同一规则的两道防线），绝不能挪回尾部，否则
-                # 上下文同时出现新旧两份账本。单独成组跳过：不与相邻消息合并
-                # 挪回（它本身不产生账本条目，跳过不影响条目删改）；更早的
-                # 消息照常处理。
-                skipped_handoffs += 1
-                i = j
-                continue
             if dropped[j].get("role") == "tool":
                 k = j
                 while k >= 0 and dropped[k].get("role") == "tool":
                     k -= 1
-                if k < 0 or dropped[k].get("role") != "assistant":
+                if k < len(history) or dropped[k].get("role") != "assistant":
                     break                      # 找不到 owner（异常结构）：不挪
                 j = k
             group = dropped[j:i]
@@ -2197,26 +2187,29 @@ class Turn:
             tail = group + tail
             room -= cost
             i = j
-        moved = len(dropped) - i - skipped_handoffs
+        moved = len(dropped) - i
         if moved:
-            for k in range(len(dropped) - 1, i - 1, -1):
-                if ops_new[k]:
-                    del self._handoff_entries[-len(ops_new[k]):]
-                if ctx_new[k]:
-                    del self._handoff_context[-len(ctx_new[k]):]
-            handoff = self._build_handoff()
+            for ctx, ops in reversed(entries[i:]):
+                if ops:
+                    del operations[-len(ops):]
+                if ctx:
+                    del contexts[-len(ctx):]
+            handoff = self._build_handoff(contexts, operations)
 
-        self._segments += 1
-        assembled, orphans = _sanitize_tool_pairs(head + [handoff] + tail)
+        assembled, orphans = _sanitize_tool_pairs(head + [handoff] + request + tail)
+        if _size(assembled) > budget:
+            return self._apply_context_budget_sized(messages)
         if orphans:
             log.warning("上下文交接边界切断了工具配对：丢弃 %d 条孤儿 tool 消息", orphans)
         log.info("轮次 %s 上下文交接：%d 条较早消息进账本（其中 %d 条第二遍挪回，账本现 "
                  "%d 条操作），自动续跑第 %d 段，发送体量 %d 字", self.turn_id,
-                 len(dropped), moved, len(self._handoff_entries), self._segments,
+                 len(dropped), moved, len(operations), self._segments + 1,
                  _size(assembled))
         emit({"type": "notice",
              "text": f"上下文接近上限：已把较早的 {len(dropped) - moved} 条记录整理成任务交接，"
-                     f"自动继续（第 {self._segments} 段）。"})
+                     f"自动继续（第 {self._segments + 1} 段）。"})
+        self._handoff_context, self._handoff_entries = contexts, operations
+        self._segments += 1
         return assembled, _size(assembled)
 
     def _handoff_capacity(self) -> int:
@@ -2229,14 +2222,18 @@ class Turn:
         budget = self._context_budget()
         return min(self._handoff_budget, max(600, budget // 5))
 
-    def _build_handoff(self) -> dict:
+    def _build_handoff(self, contexts=None, operations=None) -> dict:
         """账本装进一条 user 消息：对话背景 + 操作记录，各自限额、超出省略最早的。"""
         # 说明头、分节标题、省略提示都要算进上限
         available = self._handoff_capacity() - len(HANDOFF_HEADER) - 160
         context_cap = min(1500, available // 4)
-        context, context_cut = _most_recent_within(self._handoff_context, context_cap)
+        if contexts is None:
+            contexts = self._handoff_context
+        if operations is None:
+            operations = self._handoff_entries
+        context, context_cut = _most_recent_within(contexts, context_cap)
         operations, operations_cut = _most_recent_within(
-            self._handoff_entries, available - context_cap)
+            operations, available - context_cap)
         parts = [HANDOFF_HEADER, f"（第 {self._segments} 次整理）", "对话背景："]
         parts.extend("- " + entry for entry in context)
         if context_cut:
@@ -2276,6 +2273,21 @@ class Turn:
         else:
             self._stall_steps += 1
         return fresh
+
+    def _ensure_reasoning_content(self, messages: list) -> list:
+        """仅对本轮缺字段的助手消息补空值，保持原始对话不变。"""
+        if not self._got_reasoning:
+            return messages
+        patched = None
+        for idx in reversed(range(len(messages))):
+            m = messages[idx]
+            if m.get("role") == "user":
+                break
+            if m.get("role") == "assistant" and "reasoning_content" not in m:
+                if patched is None:
+                    patched = list(messages)
+                patched[idx] = dict(m, reasoning_content="")
+        return patched if patched is not None else messages
 
     def _reasoning_cb(self, emit, flags: dict):
         """流式思考增量 → reasoning_delta 事件；每步第一个增量带 first=True。"""
@@ -2582,7 +2594,7 @@ class Turn:
                     emit, messages, call_cfg, request_sizes=request_sizes)
 
                 msg, usage = llm.chat_stream(
-                    call_cfg, messages, tools=self._context_tools,
+                    call_cfg, self._ensure_reasoning_content(messages), tools=self._context_tools,
                     on_reasoning=on_reasoning, on_content=on_content,
                 )
                 _ms = int((time.perf_counter() - _tllm) * 1000)
@@ -2599,8 +2611,9 @@ class Turn:
                           "message": "已停止：模型响应已丢弃，未执行任何操作。"})
                     return
 
-                # 思考内容已随流式增量实时下发（reasoning_delta），不回填进
-                # messages —— 带回去部分服务会报错，思考也不该进对话历史
+                # 只有同轮工具调用需要回传思考字段，最终文本不带入下一轮历史。
+                if "reasoning_content" in msg:
+                    self._got_reasoning = True
                 tool_calls = msg.get("tool_calls") or []
                 if not tool_calls:
                     self.finished_reason = "complete"
@@ -2633,13 +2646,14 @@ class Turn:
                 log.info("第 %d/%d 步 LLM 请求 %d 个工具(%dms): %s",
                          step, self.max_steps, len(tool_calls), _ms,
                          ", ".join(tc.get("function", {}).get("name", "?") for tc in tool_calls))
-                messages.append(
-                    {
-                        "role": "assistant",
-                        "content": msg.get("content") or "",
-                        "tool_calls": tool_calls,
-                    }
-                )
+                assistant_msg = {
+                    "role": "assistant",
+                    "content": msg.get("content") or "",
+                    "tool_calls": tool_calls,
+                }
+                if "reasoning_content" in msg:
+                    assistant_msg["reasoning_content"] = msg["reasoning_content"]
+                messages.append(assistant_msg)
                 # 2026-11-28 F1：整步全为只读白名单工具（≥2 个）时并行执行，
                 # 否则维持原串行路径（单工具零开销、行为零变化）。
                 mark = len(messages)          # 本步 tool 消息的起点（assistant 已入列）
@@ -2781,7 +2795,7 @@ class Turn:
             on_reasoning, on_content = self._stream_context_callbacks(
                 emit, messages, call_cfg, forward_content=True, request_sizes=request_sizes)
             msg, usage = llm.chat_stream(
-                call_cfg, messages,
+                call_cfg, self._ensure_reasoning_content(messages),
                 tools=None, on_reasoning=on_reasoning, on_content=on_content,
             )
             self._accum_usage(usage, time.perf_counter() - _tllm)
@@ -2793,6 +2807,8 @@ class Turn:
                 return
             content = (msg.get("content") or "").strip() if msg.get("complete") is not False else ""
             log.info("总结轮完成，产出 %d 字", len(content))
+        except _ContextBudgetError:
+            raise
         except Exception as e:  # noqa: BLE001 — 总结失败也不该把整轮变成报错
             log.warning("总结轮失败: %s: %s", type(e).__name__, e)
             content = ""

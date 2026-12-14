@@ -6,6 +6,9 @@
 """
 import copy
 import json
+import ntpath
+from types import SimpleNamespace
+from unittest.mock import patch
 import os
 import subprocess
 import sys
@@ -23,6 +26,34 @@ _PLAN = aw.build_plan()
 _SCRIPT = os.path.join(PROJECT_ROOT, "tools", "acceptance_workspace.py")
 
 
+# 验收工具明确要求 Windows 盘符。非 Windows 仅在受测模块内模拟路径语义，
+# 文件读写和子进程仍使用宿主系统；另测原生 POSIX 路径确实会被生产代码拒绝。
+_TEST_ROOT = str(PROJECT_ROOT) if os.name == "nt" else ntpath.join("D:/", "repo", "ads_agent")
+_TEST_OS = os if os.name == "nt" else SimpleNamespace(path=ntpath, sep=ntpath.sep)
+
+
+def _cli(*args):
+    if os.name == "nt":
+        return [sys.executable, _SCRIPT, *args]
+    bootstrap = (
+        "import ntpath,sys,types; "
+        "sys.path.insert(0, 'tools'); import acceptance_workspace as aw; "
+        "aw.os=types.SimpleNamespace(path=ntpath,sep=ntpath.sep); "
+        "aw.PROJECT_ROOT=sys.argv[1]; sys.exit(aw.main(sys.argv[2:]))"
+    )
+    return [sys.executable, "-c", bootstrap, _TEST_ROOT, *args]
+
+
+def test_native_path_guard():
+    if os.name != "nt":
+        raises(ValueError, lambda: aw.check_workspace_isolation(aw.DEFAULT_WORKSPACE_PATH))
+        raises(ValueError, lambda: aw.check_workspace_isolation("/tmp/ads_agent_acc"))
+    else:
+        aw.check_workspace_isolation(aw.DEFAULT_WORKSPACE_PATH)
+
+
+@patch.object(aw, "os", _TEST_OS)
+@patch.object(aw, "PROJECT_ROOT", _TEST_ROOT)
 def test_plan_builds_and_self_validates():
     plan = aw.build_plan()
     eq(aw.validate_plan(plan), [], "build_plan 产物必须通过自身校验")
@@ -182,26 +213,29 @@ def test_validator_rejects_mutations():
         ok(err, f"破坏（{label}）未被官方校验函数拒绝")
 
 
+@patch.object(aw, "os", _TEST_OS)
+@patch.object(aw, "PROJECT_ROOT", _TEST_ROOT)
 def test_workspace_isolation():
     """验收工作区绝不等于/嵌套于用户工程路径，也绝不包含项目根。"""
     # 默认路径必须通过（且不触发任何目录创建）
     aw.check_workspace_isolation(aw.DEFAULT_WORKSPACE_PATH)
-    root = str(PROJECT_ROOT)
+    root = _TEST_ROOT
     # 等于项目根
     raises(ValueError, lambda: aw.check_workspace_isolation(root))
     # 嵌套于项目根之下（大小写变体同样拒绝）
     raises(ValueError, lambda: aw.check_workspace_isolation(
-        os.path.join(root, "sub", "ws")))
+        ntpath.join(root, "sub", "ws")))
     raises(ValueError, lambda: aw.check_workspace_isolation(
         os.path.join(root.upper(), "elsewhere")))
     # 包含项目根（如盘根）
+    raises(ValueError, lambda: aw.check_workspace_isolation(ntpath.dirname(root)))
     raises(ValueError, lambda: aw.check_workspace_isolation("D:\\"))
     raises(ValueError, lambda: aw.check_workspace_isolation("E:\\"))
     # 相对路径 / 空路径
     raises(ValueError, lambda: aw.check_workspace_isolation("relative\\ws"))
     raises(ValueError, lambda: aw.check_workspace_isolation(""))
     # build_plan 对非法路径的产物必须被 validate_plan 抓住
-    bad = aw.build_plan(os.path.join(root, "invade"))
+    bad = aw.build_plan(ntpath.join(root, "invade"))
     ok(aw.validate_plan(bad), "嵌套用户工程的计划必须被 validate_plan 拒绝")
 
 
@@ -274,7 +308,7 @@ def test_cli_plan_stdout_and_out():
     env = dict(os.environ)
     env.setdefault("ADS_AGENT_DATA_DIR", "")  # 不污染；脚本本身不 import 后端
     env.pop("ADS_AGENT_DATA_DIR", None)
-    p1 = subprocess.run([sys.executable, _SCRIPT, "--plan"],
+    p1 = subprocess.run(_cli("--plan"),
                         capture_output=True, text=True, timeout=120,
                         cwd=str(PROJECT_ROOT), env=env)
     eq(p1.returncode, 0, f"--plan 退出码非 0：{p1.stderr[:300]}")
@@ -283,7 +317,7 @@ def test_cli_plan_stdout_and_out():
     with tempfile.TemporaryDirectory() as td:
         out_file = os.path.join(td, "plan.json")
         p2 = subprocess.run(
-            [sys.executable, _SCRIPT, "--plan", "--out", out_file],
+            _cli("--plan", "--out", out_file),
             capture_output=True, text=True, timeout=120,
             cwd=str(PROJECT_ROOT), env=env)
         eq(p2.returncode, 0, f"--out 退出码非 0：{p2.stderr[:300]}")
@@ -294,7 +328,7 @@ def test_cli_plan_stdout_and_out():
 
 def test_apply_requires_explicit_yes():
     """--apply 不带 --yes 必须拒绝且绝不触碰后端/网络（本会话不执行真建）。"""
-    p = subprocess.run([sys.executable, _SCRIPT, "--apply"],
+    p = subprocess.run(_cli("--apply"),
                        capture_output=True, text=True, timeout=120,
                        cwd=str(PROJECT_ROOT))
     eq(p.returncode, 2, "无 --yes 的 --apply 必须以退出码 2 拒绝")

@@ -211,10 +211,15 @@ def test_queue_capacity_rejects_atomically_without_oversell():
         with mgr._lock:
             eq(mgr._pending_count, 2, "超卖的提交不得进入排队记账")
             ok("j-q3" not in mgr._records, "被拒绝的作业不得留下记录")
-        # 清掉占位作业，避免污染后续
-        mgr.cancel("j-busy")
+        # 唯一 worker 仍被占用，取消后应立即允许新作业入队。
         mgr.cancel("j-q1")
+        eq(mgr.snapshot()["queued"], 1)
+        mgr.submit("j-q3", "result = 3", timeout_s=300)
+        eq(mgr.snapshot()["queued"], 2)
         mgr.cancel("j-q2")
+        mgr.cancel("j-q3")
+        eq(mgr.snapshot()["queued"], 0)
+        mgr.cancel("j-busy")
 
 
 def test_concurrency_limit_is_actually_enforced():

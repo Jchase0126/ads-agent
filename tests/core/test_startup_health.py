@@ -82,7 +82,12 @@ def test_real_qt_toolserver_starts_reuses_and_releases_port():
             ok(not timer.isActive())
             ok(toolserver._pump_timer is None)
             with socket.socket() as released:
+                # POSIX 上与 HTTPServer 保持相同的 TIME_WAIT 复用语义。
+                # listen 仍确保没有活跃服务占用该端口，Windows 保持独占。
+                if os.name == 'posix':
+                    released.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 released.bind(('127.0.0.1', port))
+                released.listen(1)
     finally:
         toolserver.shutdown()
         APP.processEvents()

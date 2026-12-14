@@ -23,6 +23,7 @@ import json
 import os
 import shutil
 import socket
+import stat
 import sys
 import tempfile
 import threading
@@ -364,6 +365,20 @@ def _package(workspace, package_id):
 # 1. HTTP 生命周期：一个请求只能有一次响应
 # ---------------------------------------------------------------------------
 
+def test_zip_permissions_without_file_type():
+    info = zipfile.ZipInfo("Kit/lib.defs")
+    info.create_system = 3
+    info.external_attr = 0o600 << 16
+    eq(model_store._validate_entry(info, model_store.DEFAULT_LIMITS), ("Kit/lib.defs", False))
+    for kind in (stat.S_IFLNK, stat.S_IFIFO, stat.S_IFSOCK, stat.S_IFBLK, stat.S_IFCHR):
+        info.external_attr = (kind | 0o600) << 16
+        try:
+            model_store._validate_entry(info, model_store.DEFAULT_LIMITS)
+        except model_store.UnsafeArchive:
+            continue
+        raise AssertionError(f"未拒绝特殊文件类型 {oct(kind)}")
+
+
 def test_import_returns_exactly_one_response():
     """裸 socket 验证：202 之后**再也读不到第二个响应**。
 
@@ -597,9 +612,13 @@ def test_second_submit_joins_running_op():
     FAKE_STATE["attach"] = "slow"
     FAKE_STATE["entered"] = threading.Event()
     FAKE_STATE["release"] = threading.Event()
+    op_id = None
     try:
         package_id = _upload(KIT_ENTRIES, workspace=ws)
         _s1, d1 = _post("/models/import", {"package_id": package_id})
+        op_id = d1.get("op_id")
+        eq(_s1, 202, "第一次导入应被受理")
+        ok(op_id, "第一次导入必须返回 op_id")
         ok(FAKE_STATE["entered"].wait(10), "第一次导入应已进入挂接")
         _s2, d2 = _post("/models/import", {"package_id": package_id})
         eq(d2.get("op_id"), d1.get("op_id"),
@@ -609,8 +628,18 @@ def test_second_submit_joins_running_op():
     finally:
         FAKE_STATE["release"].set()
         FAKE_STATE["attach"] = "ok"
-        _wait_op(d1["op_id"], timeout=20)
-        shutil.rmtree(ws, ignore_errors=True)
+        # 仅等待已受理的操作，清理失败不能覆盖上传、提交或断言的原始异常。
+        original = sys.exc_info()[1]
+        try:
+            if op_id:
+                _wait_op(op_id, timeout=20)
+        except Exception as exc:
+            if original is None:
+                raise
+            if hasattr(original, "add_note"):
+                original.add_note(f"等待导入清理时另有异常: {exc!r}")
+        finally:
+            shutil.rmtree(ws, ignore_errors=True)
 
 
 def test_llm_tool_shares_the_same_op():
@@ -646,6 +675,33 @@ def test_llm_tool_shares_the_same_op():
 # 4. 取消：排队 / 解压 / 索引 / 挂接
 # ---------------------------------------------------------------------------
 
+def test_workspace_lock_recovers_and_checks_owner():
+    from unittest.mock import Mock
+
+    orch = model_orchestration.ImportOrchestrator()
+    ws = _TMP
+    orch._store = Mock()
+    orch._store.get.return_value = {"workspace": ws}
+    lock = orch.ws_lock(ws)
+    orch._store.update.side_effect = [None, OSError("running write failed")]
+    try:
+        orch._acquire_lock("A", ws, threading.Event())
+    except OSError as exc:
+        eq(str(exc), "running write failed")
+    else:
+        raise AssertionError("未传播状态写入异常")
+    ok(not lock.locked(), "写入运行状态失败后不得泄漏锁")
+    orch._store.update.side_effect = None
+    ok(orch._acquire_lock("B", ws, threading.Event()))
+    for i in range(80):
+        orch.ws_lock(os.path.join(ws, str(i)))
+    ok(orch.ws_lock(ws) is lock, "切换工作区不可淘汰活跃锁")
+    orch._release_lock("A", ws)
+    ok(lock.locked(), "过期操作不得释放 B 的锁")
+    orch._release_lock("B", ws)
+    ok(not lock.locked(), "持有者必须能正常释放")
+
+
 def test_cancel_while_queued_never_runs():
     """排队等锁时取消：必须立刻生效，且这条操作**从未执行**。"""
     ws = _new_workspace()
@@ -669,6 +725,9 @@ def test_cancel_while_queued_never_runs():
         _s, res = _post("/models/cancel", {"op_id": d_b["op_id"]})
         eq(res.get("ok"), True, f"取消应被受理: {res}")
         eq(res.get("state"), "cancel_requested")
+        # 终态可能先于工作线程退出写入。等 B 真正退出再查，避免读到短暂的 cancelled。
+        orch = model_orchestration.get_orchestrator()
+        ok(orch._done[d_b["op_id"]].wait(15), "B 应在 A 释放锁之前退出")
         op_b = _wait_op(d_b["op_id"], timeout=15)
         eq(op_b.get("state"), "cancelled", f"排队中的取消必须生效: {op_b}")
         eq(op_b.get("steps") or [], [], "被取消的排队操作绝不能留下已执行的步骤")

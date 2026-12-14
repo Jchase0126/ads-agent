@@ -541,7 +541,8 @@ def test_recover_interrupted_jobs_keeps_good_backup():
 
 def test_startup_recovery_is_wired_in_server_main():
     """A6：server.main 的启动恢复段必须调用优化作业恢复（只读源码核对）。"""
-    source = open(os.path.join(oj.__file__, "..", "server.py"), encoding="utf-8").read()
+    with open(os.path.join(os.path.dirname(oj.__file__), "server.py"), encoding="utf-8") as f:
+        source = f.read()
     contains(source, "oj_mod.recover_interrupted_jobs()", "server.py 启动恢复必须调用")
     main_body = source[source.index("def main():"):]
     recovery = main_body.index("recover_interrupted_jobs()")

@@ -82,10 +82,15 @@ class IncludesTest(unittest.TestCase):
         outside = str(Path(self.tmp.name) / "elsewhere" / "x.net")
         self.assertEqual(model_ops._include_entry_path(ws, outside), outside)
 
-    def test_file_key_is_separator_and_case_insensitive(self):
+    def test_file_key_respects_platform_case_and_separators(self):
         a = model_ops._file_key(str(self.encode))
-        b = model_ops._file_key(str(self.encode).replace(os.sep, "/").upper())
-        self.assertEqual(a, b)
+        self.assertEqual(a, model_ops._file_key(self.encode.as_posix()))
+        if os.name == "nt":
+            self.assertEqual(a, model_ops._file_key(self.encode.as_posix().upper()))
+        else:
+            # POSIX 下不同大小写可能指向两个独立文件，不能直接合并。
+            other = self.encode.with_name(self.encode.name.upper())
+            self.assertNotEqual(a, model_ops._file_key(str(other)))
 
     # ---- prepare_design_dependencies ----
 
@@ -183,12 +188,12 @@ class IncludesTest(unittest.TestCase):
         ADS 再拼一次根目录，仿真报文件不存在。本机不一定开了 8.3 短名，
         用 junction 别名复现同一机制。
         """
-        try:
-            import _winapi
-        except ImportError:
-            self.skipTest("需要 Windows junction 复现路径别名")
         alias = Path(self.tmp.name) / "alias"
-        _winapi.CreateJunction(self.tmp.name, str(alias))
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(self.tmp.name, str(alias))
+        else:
+            alias.symlink_to(self.tmp.name, target_is_directory=True)
         try:
             alias_ws = alias / "wrk"
             self.assertNotEqual(os.path.realpath(str(alias_ws)), str(alias_ws))
@@ -206,7 +211,10 @@ class IncludesTest(unittest.TestCase):
             self.assertEqual(out["include_files"], [str(self.encode.resolve())])
             self.assertEqual(out["problems"], [])
         finally:
-            os.rmdir(str(alias))  # 只摘掉 junction 本身，目标目录由 tearDown 清理
+            if os.name == "nt":
+                os.rmdir(str(alias))  # 只摘掉 junction 本身，目标目录由 tearDown 清理
+            else:
+                alias.unlink()
 
 
 if __name__ == "__main__":

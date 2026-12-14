@@ -459,11 +459,12 @@ def test_context_budget_keeps_system_requirement_and_tail():
                 + [{"role": "user", "content": "需求：设计 2.4G 放大器，S11 <= -10 dB"}]
                 + filler
                 + [{"role": "assistant", "content": "最近的消息" * 20}])
+    turn._request_msgs = [messages[1]]
     out = turn._apply_context_budget(messages)
     eq(out[0]["role"], "system", "系统提示必须保留")
-    contains(out[1]["content"], "2.4G", "原始需求必须保留")
+    contains(out[2]["content"], "2.4G", "原始需求必须保留")
     eq(out[-1]["content"], messages[-1]["content"], "最近消息必须保留")
-    contains(out[2]["content"], "压缩", "被压缩的事实必须注明")
+    contains(out[1]["content"], "压缩", "被压缩的事实必须注明")
     ok(len(out) < len(messages), "长历史确实被压缩了")
     # 短历史原样返回（同一对象）
     short = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
@@ -810,6 +811,55 @@ def test_completed_gateway_fallback_is_reused_and_relearned_within_turn():
         eq(sent[-3:], [False, True, True])
     finally:
         llm_mod.urllib.request.urlopen = real
+
+
+def test_reasoning_field_rejection_offline():
+    import io
+    from unittest.mock import patch
+
+    cfg = {"llm_base_url": "https://offline.invalid/v1", "llm_api_key": "k",
+           "llm_model": "offline-field", "llm_thinking": "on"}
+    history = [{"role": "assistant", "content": "", "reasoning_content": "data"}]
+    sent = []
+
+    def respond(req, timeout):
+        sent.append(json.loads(req.data))
+        if len(sent) == 1 or repeat:
+            raise HTTPError(req.full_url, status, "", {}, io.BytesIO(detail))
+        return io.BytesIO(b'data: {"choices":[{"delta":{"reasoning":"a"}}]}\n'
+                          b'data: [DONE]\n')
+
+    rejected = json.dumps({"detail": [{"input": "x" * 800, "type": "extra_forbidden",
+                                      "loc": ["body", "messages", 1, "reasoning_content"]}]}).encode()
+    repeat = False
+    with patch.object(llm_mod.urllib.request, "urlopen", respond):
+        for status, detail in [(400, b"Unknown field: messages[1].reasoning_content"),
+                               (422, b"reasoning_content is not allowed"), (422, rejected)]:
+            sent.clear()
+            result, _ = llm_mod.chat_stream(cfg, history)
+            eq(result["reasoning_content"], "a", "兼容 reasoning 别名")
+            eq(len(sent), 2, "只重试一次")
+            eq(sent[0]["messages"][0].pop("reasoning_content"), "data", "首发保留")
+            eq(sent[0], sent[1], "仅移除被拒绝字段")
+            eq(history[0]["reasoning_content"], "data", "不修改历史")
+        sent.clear()
+        status, detail = 400, b"reasoning_content is required"
+        err = raises(llm_mod.LLMError, lambda: llm_mod.chat_stream(cfg, history))
+        contains(str(err), "required", "保留必填错误")
+        eq(len(sent), 1, "必填错误不降级")
+        sent.clear()
+        repeat, detail = True, b"Unknown field: reasoning_content"
+        raises(llm_mod.LLMError, lambda: llm_mod.chat_stream(cfg, history))
+        eq(len(sent), 2, "再次拒绝时停止重试")
+        sent.clear()
+        repeat = False
+        detail = json.dumps({"error": {"message": "unsupported field: stream_options",
+                                       "input": history}}).encode()
+        cfg.update(llm_model="offline-echo", llm_thinking="off")
+        with patch.object(llm_mod, "_COMPAT_CACHE", {}):
+            llm_mod.chat_stream(cfg, history)
+        eq(sent[0]["messages"], sent[1]["messages"], "忽略回显，保持推理字段")
+        ok("stream_options" not in sent[1], "正常移除 stream_options")
 
 
 if __name__ == "__main__":

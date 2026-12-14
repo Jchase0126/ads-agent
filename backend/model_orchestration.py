@@ -25,6 +25,7 @@ import json
 import os
 import threading
 import uuid
+import weakref
 
 import adslog
 import model_store
@@ -241,8 +242,9 @@ class ImportOrchestrator:
         self._events: dict = {}          # op_id -> threading.Event（取消）
         self._done: dict = {}            # op_id -> threading.Event（终结）
         self._threads: dict = {}         # op_id -> Thread
-        self._ws_locks: dict = {}        # workspace key -> threading.Lock
-        self._held_locks: dict = {}      # workspace key -> op_id（持有者，用于排查）
+        # 等待者和持有者强引用同一把锁，只有空闲锁可以回收。
+        self._ws_locks = weakref.WeakValueDictionary()
+        self._held_locks: dict = {}      # workspace key -> (op_id, lock)
 
     # -- 锁 -----------------------------------------------------------
     def ws_lock(self, workspace: str) -> threading.Lock:
@@ -250,9 +252,6 @@ class ImportOrchestrator:
         with self._guard:
             lock = self._ws_locks.get(key)
             if lock is None:
-                if len(self._ws_locks) > 64:      # 换过很多工作区也别无限堆积
-                    for k in list(self._ws_locks)[:32]:
-                        self._ws_locks.pop(k, None)
                 lock = threading.Lock()
                 self._ws_locks[key] = lock
             return lock
@@ -466,14 +465,12 @@ class ImportOrchestrator:
         """
         key = _ws_key(workspace)
         with self._guard:
-            if key in self._held_locks:
-                self._held_locks.pop(key, None)
-        lock = self.ws_lock(workspace)
-        try:
-            lock.release()
-        except RuntimeError:
-            # 本线程并未持有（理论上不该发生）：不能让它盖掉真正的结果
-            log.warning("导入操作 %s 释放工作区锁时该线程并未持有", op_id)
+            held = self._held_locks.get(key)
+            if held is None or held[0] != op_id:
+                log.warning("导入操作 %s 未持有工作区锁，忽略释放请求", op_id)
+                return
+            held[1].release()
+            del self._held_locks[key]
 
     def _acquire_lock(self, op_id: str, workspace: str, event: threading.Event,
                       extra_event=None) -> bool:
@@ -482,7 +479,7 @@ class ImportOrchestrator:
         root = model_store.store_root(str(op.get("workspace") or ""))
         package_id = str(op.get("package_id") or "")
 
-        def _cancel_while_queued(message: str) -> dict:
+        def _cancel_while_queued(message: str) -> bool:
             # 排队阶段取消同样要让资产状态跟着走：否则包会永远停在
             # saved / pending_import，界面看不出"这次导入被用户取消了"。
             try:
@@ -491,8 +488,9 @@ class ImportOrchestrator:
                                        model_store.STATE_CANCELLED)
             except Exception:  # noqa: BLE001 — 状态写不进去也要把操作收尾
                 log.warning("排队取消时标记包 %s 状态失败", package_id)
-            return self._finish(op_id, OP_CANCELLED, phase="done",
-                                message=message)
+            self._finish(op_id, OP_CANCELLED, phase="done", message=message)
+            # _finish 返回非空记录，不能当作已获得工作区锁的标志。
+            return False
 
         self._store.update(op_id, phase="waiting_lock")
         lock = self.ws_lock(workspace)
@@ -501,19 +499,23 @@ class ImportOrchestrator:
                 event.set()
                 return _cancel_while_queued(
                     "已在排队阶段取消，未执行任何导入动作。")
-        if event.is_set() or (extra_event is not None and extra_event.is_set()):
-            event.set()
-            lock.release()
-            with self._guard:
-                self._held_locks.pop(_ws_key(workspace), None)
-            return _cancel_while_queued(
-                "已在解压前取消，未执行任何导入动作。")
-        self._store.update(op_id, state=OP_RUNNING,
-                           state_label=OP_LABELS[OP_RUNNING],
-                           started_at=model_store.utc_now())
-        with self._guard:
-            self._held_locks[_ws_key(workspace)] = op_id
-        return True
+        # 只有成功登记持有者后才把释放责任交给调用方。
+        registered = False
+        try:
+            if event.is_set() or (extra_event is not None and extra_event.is_set()):
+                event.set()
+            else:
+                self._store.update(op_id, state=OP_RUNNING,
+                                   state_label=OP_LABELS[OP_RUNNING],
+                                   started_at=model_store.utc_now())
+                with self._guard:
+                    self._held_locks[_ws_key(workspace)] = (op_id, lock)
+                    registered = True
+                return True
+        finally:
+            if not registered:
+                lock.release()
+        return _cancel_while_queued("已在解压前取消，未执行任何导入动作。")
 
     # -- 取消 ---------------------------------------------------------
     def request_cancel(self, cfg: dict, op_id: str,

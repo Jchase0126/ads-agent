@@ -319,8 +319,8 @@ class ComputeManager:
                     f"计算依赖缺失：{', '.join(missing)}；解释器：{self._python_exe}")
         except (OSError, TypeError, ValueError, RecursionError, ComputeError) as exc:
             with self._lock:
-                self._pending_count -= 1
                 if rec["state"] == "queued":
+                    self._pending_count -= 1
                     self._remove_job_dir(job_id)
                     self._records.pop(job_id, None)
                 else:
@@ -437,6 +437,8 @@ class ComputeManager:
                         "reason": "already_terminal"}
             rec["cancel_requested"] = True
             if state == "queued":
+                # 取消时释放容量；派发线程看到终态后不再重复扣减。
+                self._pending_count -= 1
                 # 派发线程在同一把锁内完成"取消检查→spawn"，标成终态后绝不会再 spawn
                 rec["state"] = "cancelled"
                 rec["phase"] = "cancelled"
@@ -555,14 +557,14 @@ class ComputeManager:
         proc = None
         with self._lock:
             rec = self._records.get(job_id)
-            if rec is None or rec["state"] != "queued" or self._shutdown_flag:
-                self._pending_count = max(0, self._pending_count - 1)
+            if rec is None or rec["state"] != "queued":
                 return False
-            while self._running >= self._max_workers and not self._shutdown_flag:
+            while (self._running >= self._max_workers and not self._shutdown_flag
+                   and rec["state"] == "queued"):
                 self._slot_free.wait(0.2)
-            self._pending_count = max(0, self._pending_count - 1)
             if self._shutdown_flag or rec["state"] != "queued":
-                return False  # 排队期间被取消：绝不 spawn
+                return False  # 取消路径负责释放排队容量
+            self._pending_count -= 1
             try:
                 proc = self._spawn(job_id)
             except Exception as exc:  # noqa: BLE001 - spawn 失败 → 作业标 failed

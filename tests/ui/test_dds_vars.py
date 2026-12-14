@@ -39,10 +39,11 @@ import dds_runner as dr  # noqa: E402
 VARS_KEYS = {"ok", "variables", "ivars", "dvars", "reason"}
 
 #: 假安装（不是本机路径：换台机器也一样跑）
+FAKE_ROOT = os.path.join(ROOT, "fake", "ADS2027")
 FAKE_INSTALL = {
-    "root": "Z:/fake/ADS2027",
-    "python": "Z:/fake/ADS2027/tools/python/python.exe",
-    "packages": "Z:/fake/ADS2027/tools/python/packages",
+    "root": FAKE_ROOT,
+    "python": os.path.join(FAKE_ROOT, "tools", "python", "python.exe"),
+    "packages": os.path.join(FAKE_ROOT, "tools", "python", "packages"),
 }
 
 VALID_VARS = {

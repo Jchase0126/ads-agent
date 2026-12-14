@@ -6,7 +6,7 @@ that speaks the /chat/completions protocol with function calling.
 深度思考（reasoning）：请求侧按 [llm] thinking 配置决定是否携带 thinking 参数
 （智谱 GLM 官方协议 {"type": "enabled"}；DeepSeek V3.x+/v4 系列无需参数、
 默认就流式返回 reasoning_content）。思考内容以增量回调的形式交给调用方
-实时转发到面板，不拼进最终 message，也不会回填进对话历史。
+实时转发到面板，单独拼装为 reasoning_content 供同轮工具调用回传。
 
 传输层走 SSE 流式（stream=True），增量通过回调给出、最终拼装成与
 非流式相同的 message 结构；chat() 只是 chat_stream 的便捷封装。
@@ -18,6 +18,7 @@ import base64
 import http.client
 import json
 import random
+import re
 import select
 import threading
 import time
@@ -342,6 +343,43 @@ def _merge_usage(base: dict | None, extra: dict | None) -> dict | None:
     return merged
 
 
+def _reasoning_policy(detail: str) -> str:
+    """仅依据错误描述与字段路径判断，忽略网关回显的 input。"""
+    try:
+        data = json.loads(detail)
+    except ValueError:
+        if detail.lstrip().startswith(("{", "[")):
+            return ""  # 不从截断的 JSON 中猜测
+        data = detail
+    if isinstance(data, dict):
+        data = data.get("error", data.get("detail", data))
+    result = ""
+    for item in data if isinstance(data, list) else [data]:
+        if isinstance(item, str):
+            item = {"message": item}
+        if not isinstance(item, dict):
+            continue
+        msg = str(item.get("message") or item.get("msg") or "").lower()
+        loc = item.get("loc") or item.get("param") or ""
+        field = str(loc[-1] if isinstance(loc, list) else loc).split(".")[-1]
+        code = item.get("code") or item.get("type")
+        if field != "reasoning_content" and "reasoning_content" not in msg:
+            continue
+        if re.search(r"\b(required|missing|must be provided)\b", msg):
+            return "keep"
+        if (field == "reasoning_content" and code in
+                ("extra_forbidden", "value_error.extra", "unknown_parameter", "unsupported_parameter")
+                or re.search(
+                    r"""(?:unknown|unsupported|unrecognized|unexpected) (?:request )?"""
+                    r"""(?:field|parameter|argument|key)[: '"`]*(?:messages[.\[\]0-9]+)?reasoning_content\b|"""
+                    r"""\breasoning_content['"`]* (?:field )?(?:is )?(?:not allowed|not supported|unsupported|not permitted)""",
+                    msg)):
+            result = "drop"
+        else:
+            return "keep"
+    return result
+
+
 def chat_stream(cfg: dict, messages: list, tools: list | None = None, timeout: float | None = None,
                 on_reasoning=None, on_content=None) -> tuple:
     """流式请求一次对话补全，返回拼装完成的 (assistant message, usage)。
@@ -352,7 +390,7 @@ def chat_stream(cfg: dict, messages: list, tools: list | None = None, timeout: f
     on_reasoning / on_content 收到的都是**增量**文本（思考内容 / 正文），
     不关心传 None 即可。返回的 message 与 OpenAI 非流式结构一致：
       {"role": "assistant", "content": str, "tool_calls": [...]?, "complete": bool}
-    思考内容只走回调，不拼进 message。``usage`` 是流里各块 usage 的**合并**结果
+    如流中出现思考字段，message 另含 reasoning_content，不混入正文。``usage`` 是流里各块 usage 的**合并**结果
     （provider 原始结构不改名；DeepSeek / GLM 在收尾块里带，个别服务没有则为
     None，调用方估算兜底）。为拿到 token 统计，流式请求默认带
     ``stream_options.include_usage``；网关不认这个字段（HTTP 400）时自动去掉
@@ -445,10 +483,10 @@ def chat_stream(cfg: dict, messages: list, tools: list | None = None, timeout: f
             return urllib.request.urlopen(req, timeout=read_t)
         return _open_pooled(payload)
 
-    def _http_error(e: urllib.error.HTTPError) -> LLMError:
+    def _error_detail(e: urllib.error.HTTPError) -> str:
         detail = ""
         try:
-            detail = e.read().decode("utf-8", errors="replace")[:500]
+            detail = e.read(65536).decode("utf-8", errors="replace")
         except Exception:
             pass
         finally:
@@ -456,8 +494,11 @@ def chat_stream(cfg: dict, messages: list, tools: list | None = None, timeout: f
                 e.close()  # 池化连接要在读完错误体后归还 / 丢弃
             except Exception:  # noqa: BLE001
                 pass
+        return detail
+
+    def _http_error(e, detail):
         # 上游错误响应里可能回显请求头/密钥，进日志前脱敏
-        return LLMError(f"LLM 接口返回 HTTP {e.code}: {adslog.redact(detail)}")
+        return LLMError(f"LLM 接口返回 HTTP {e.code}: {adslog.redact(detail[:500])}")
 
     def _transient(e) -> bool:
         """限流 / 服务端临时故障 / 连接抖动 —— 流未开始时值得重试。"""
@@ -490,20 +531,27 @@ def chat_stream(cfg: dict, messages: list, tools: list | None = None, timeout: f
     body_try = _drop_fields(removed) if removed else body
 
     def _open_adaptive():
-        nonlocal body_try, cached
+        nonlocal body, body_try, cached
         while True:
             try:
                 return _open(body_try)
             except urllib.error.HTTPError as e:
-                if e.code != 400:
+                if e.code not in (400, 422):
                     raise
+                detail = _error_detail(e)
+                policy = _reasoning_policy(detail)
+                if policy == "drop" and any(
+                        m.get("role") == "assistant" and "reasoning_content" in m
+                        for m in body["messages"]):
+                    # 只改本次请求副本，不污染历史或跨轮缓存。
+                    body = dict(body, messages=[
+                        {k: v for k, v in m.items() if k != "reasoning_content"}
+                        if m.get("role") == "assistant" else m for m in body["messages"]])
+                    body_try = _drop_fields(removed)
+                    continue
                 drop = next((k for k in _droppable if k in body_try), None)
-                if cached is None and drop is None:
-                    raise
-                try:
-                    e.close()  # 丢弃的中间响应不再读，及早放掉连接
-                except Exception:  # noqa: BLE001
-                    pass
+                if policy or e.code != 400 or (cached is None and drop is None):
+                    raise _http_error(e, detail) from e
                 if cached is not None:
                     # A cached profile may stop working after a gateway change.
                     # 两级缓存一起失效（2026-11-27）：网关改回又认这些字段时，
@@ -525,12 +573,16 @@ def chat_stream(cfg: dict, messages: list, tools: list | None = None, timeout: f
     resp = None
     last_err: Exception | None = None
     content_parts: list = []
+    reasoning_parts: list = []
+    seen_reasoning = False
 
     def _assemble():
         # 收尾一次性拼装（2026-11-27，发现7）：正文 parts join 代替逐块 +=，
         # tool_calls 排序列表也只建一次；slots 里的调用对象与 message 共享，
         # 中断异常的 partial_message 仍带上已收到的内容。
         message["content"] = "".join(content_parts)
+        if seen_reasoning or reasoning_parts:
+            message["reasoning_content"] = "".join(reasoning_parts)
         if calls:
             for slot in calls.values():
                 args = slot["function"]["arguments"]
@@ -542,6 +594,8 @@ def chat_stream(cfg: dict, messages: list, tools: list | None = None, timeout: f
         message = {"role": "assistant", "content": "", "complete": False}
         calls, usage = {}, None
         content_parts = []
+        reasoning_parts = []
+        seen_reasoning = False
         try:
             resp = _open_adaptive()
         except urllib.error.HTTPError as e:
@@ -554,7 +608,7 @@ def chat_stream(cfg: dict, messages: list, tools: list | None = None, timeout: f
                     pass
                 time.sleep(_backoff_s(attempt))
                 continue
-            raise _http_error(e) from e
+            raise _http_error(e, _error_detail(e)) from e
         except _transient_error_types() as e:
             if attempt < _TRANSIENT_RETRIES:
                 last_err = e
@@ -586,9 +640,15 @@ def chat_stream(cfg: dict, messages: list, tools: list | None = None, timeout: f
                 if not choices:
                     continue
                 delta = choices[0].get("delta") or {}
-                r = delta.get("reasoning_content") or delta.get("reasoning")
-                if isinstance(r, str) and r and on_reasoning:
-                    on_reasoning(r)
+                if "reasoning_content" in delta or "reasoning" in delta:
+                    seen_reasoning = True
+                r = delta.get("reasoning_content")
+                if not isinstance(r, str) or not r:
+                    r = delta.get("reasoning")
+                if isinstance(r, str) and r:
+                    reasoning_parts.append(r)
+                    if on_reasoning:
+                        on_reasoning(r)
                 c = delta.get("content")
                 if isinstance(c, str) and c:
                     content_parts.append(c)

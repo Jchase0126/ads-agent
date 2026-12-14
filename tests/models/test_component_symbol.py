@@ -155,8 +155,10 @@ def test_ads_symbol_api_contract_matches_implementation():
     proc = subprocess.run([python, "-c", code], capture_output=True, text=True,
                           timeout=180, env=env)
     if proc.returncode != 0:
-        tail = (proc.stderr or "").strip().splitlines()[-1:] or [""]
-        skip(f"ADS 解释器探测失败：{tail[0]}")
+        lines = (proc.stderr or "").strip().splitlines()
+        cause = next((line for line in lines if "Error:" in line and not line[:1].isspace()),
+                     lines[-1] if lines else f"exit={proc.returncode}")
+        skip(f"ADS 解释器探测失败：{cause}")
     payload = json.loads(proc.stdout.strip().splitlines()[-1])
     eq(payload["create_symbol"], True, "db_uu.create_symbol 必须存在")
     eq(payload["generator"], True, "SymbolGenerator.generate_symbol 必须存在")

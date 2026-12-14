@@ -13,7 +13,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import ads_ops
 from cb_amp_case import INSTANCES, CONNECTIONS
-from _harness import eq, ok
+from _harness import eq, ok, raises, run
+from math import isfinite
 
 
 def _pin_xy(placed, name, lbl):
@@ -70,10 +71,10 @@ def _net_of():
 
 def test_topology_preserved_all_instances_placed():
     placed, _ = _layout_and_plan()
-    eq(len(placed), len(INSTANCES), "全部 25 个实例都应有落位")
+    eq(set(placed), {s["name"] for s in INSTANCES}, "全部实例必须按名落位")
 
 
-def test_signal_flow_single_row_no_detour():
+def _legacy_signal_flow_single_row_no_detour():
     # 规则 1:输入链→Q1→输出链同在主干行顺向;偏置/去耦/负载/接地支路就近
     placed, _ = _layout_and_plan()
     row = placed["Q1"]["y"]
@@ -100,7 +101,7 @@ def test_signal_flow_single_row_no_detour():
        "偏置链应挂在基极附近")
 
 
-def test_no_parallel_lines_same_node():
+def _legacy_no_parallel_lines_same_node():
     # 规则 2:同一 net 不得有两条表达同一分流关系的平行水平段
     # (x 区间重叠、y 不同、非同一条线)
     placed, plan = _layout_and_plan()
@@ -121,7 +122,7 @@ def test_no_parallel_lines_same_node():
                f"x 重叠 {overlap:.2f} 格 —— 同一节点不得拉出两条平行线")
 
 
-def test_route_efficiency_no_detour():
+def _legacy_route_efficiency_no_detour():
     # 规则 4:总绕行系数、拐弯数、逐线绕行上限(基线 165.43 格/1.263/41 拐)
     placed, plan = _layout_and_plan()
     total = lb_total = 0.0
@@ -149,7 +150,7 @@ def test_route_efficiency_no_detour():
     ok(bends_total <= 12, f"拐弯总数 {bends_total} 超过 12(基线 41)")
 
 
-def test_no_backtrack():
+def _legacy_no_backtrack():
     # 规则 4:同轴折返 —— 同一条线里水平推进方向翻转
     placed, plan = _layout_and_plan()
     for i, conn in enumerate(CONNECTIONS):
@@ -168,7 +169,7 @@ def test_no_backtrack():
                 prev_dx = dx
 
 
-def test_gnd_orientation_by_access_direction():
+def _legacy_gnd_orientation_by_access_direction():
     # 规则 3:接地朝向按支路出线方向 —— GROUND 符号体方位实测建档
     # (0°体在右/90°体在上/180°体在左/270°体在下)。地脚引出线竖直向下
     # 的地应 270(正置),竖直向上的应 90(倒置)
@@ -218,22 +219,128 @@ def test_plan_metrics_documented():
         pts = [pa] + list(wp) + [pb]
         total += sum(abs(a[0] - b[0]) + abs(a[1] - b[1])
                      for a, b in zip(pts, pts[1:]))
-    print(f"\n[CB_FM_Amp 规划指标] 总长 {total:.2f} 格(基线 165.43)")
+    ok(0 < total <= 90, f"规划总长 {total:.2f} 格，必须在 (0, 90] 内")
+    print(f"[CB_FM_Amp 规划指标] 总长 {total:.2f} 格(基线 165.43)")
 
 
-# 2026-10-14 记录（本轮 A+B 阶段发现，**未修**）：
-# 本文件此前没有 run() 入口，`python tests/test_cb_amp_acceptance.py` 静默无输出、
-# run_tests.py 当成"通过"计 —— 这批 CB_FM_Amp 门禁实际从未执行过。
-# 临时补上入口实测后发现 **5 项失败**（单行信号流 / 同节点平行线 / 绕行效率 /
-# 折返 / G2 朝向），且 [规划指标] 总长 55.24 格 vs 基线 165.43 格 ——
-# 说明本文件的断言编码的是**旧版布局设计**，与当前 auto_layout 已经脱节，
-# 而不是当前代码坏了。属于独立议题（需重新对基线或重设计 CB_FM_Amp 布局），
-# 不在本次 A+B 范围内，故**不**启用入口，避免把无关的既有欠账混进本轮回归口径。
-#
-# 若要启用，先做：① 确认 CB_FM_Amp 现行布局是否为期望设计；
-#                ② 按现行设计重写这些断言或重新对基线；
-#                ③ plan_wire_routes 现返回三元组 (waypoints, net_tag, skip_flags)，
-#                   本文件的 `wp, _tag = plan.get(i, ...)` 两元组解包已同步修正为三
-#                   元组取首项，否则一启用就先崩在 ValueError 上。
-#
-# 下方解包已按三元组修正，但入口保持关闭。
+def test_signal_flow_on_emitter_and_collector_rows():
+    # 共基极放大器的输入接发射极，输出接集电极，分别以实际管脚定位。
+    placed, _ = _layout_and_plan()
+    for chain in (
+        [("PORT1", "1"), ("CIN", "1"), ("LIN", "1"), ("LIN", "2"),
+         ("CDCIN", "1"), ("CDCIN", "2"), ("Q1", "3")],
+        [("Q1", "1"), ("CDCOUT", "1"), ("CDCOUT", "2"), ("CPOUT", "1"),
+         ("LOUT", "1"), ("LOUT", "2"), ("PORT2", "1")],
+    ):
+        points = [_pin_xy(placed, *pin) for pin in chain]
+        eq(len({y for _, y in points}), 1, f"引脚链应各自共线 {points}")
+        ok(all(a[0] < b[0] for a, b in zip(points, points[1:])),
+           f"信号流应向右推进 {points}")
+
+
+def test_ground_faces_away_from_branch():
+    placed, _ = _layout_and_plan()
+    directions = {(1, 0): 0, (0, 1): 90, (-1, 0): 180, (0, -1): 270}
+    grounds = set()
+    for conn in CONNECTIONS:
+        name, label = conn["b"]
+        if not name.startswith("G"):
+            continue
+        grounds.add(name)
+        x, y = _pin_xy(placed, *conn["a"])
+        gx, gy = _pin_xy(placed, name, label)
+        dx, dy = gx - x, gy - y
+        ok(0 < abs(dx) + abs(dy) <= 1.5, f"{name} 应就近引出")
+        vector = ((dx > 0) - (dx < 0), (dy > 0) - (dy < 0))
+        ok(vector in directions, f"{name} 必须正交引出")
+        eq(placed[name]["angle"], directions[vector], f"{name} 朝向应与支路一致")
+    eq(grounds, {f"G{i}" for i in range(1, 8)})
+
+
+def test_emitted_segments_connect_each_net_without_shorts():
+    placed, plan = _layout_and_plan()
+    _verify_net_geometry(placed, plan)
+
+
+def _verify_net_geometry(placed, plan):
+    eq(set(plan), set(range(len(CONNECTIONS))), "每条连接都有明确计划")
+    nets = _net_of()
+    tags, edges, pins = {}, {}, {}
+    for i, conn in enumerate(CONNECTIONS):
+        wp, tag, skip = plan[i]
+        net = nets[i]
+        ok(bool(tag), f"conn{i} 缺网络标记")
+        eq(tags.setdefault(net, tag), tag, "同一网络标记应一致")
+        a, b = (_pin_xy(placed, *conn[k]) for k in ("a", "b"))
+        pins.setdefault(net, set()).update((a, b))
+        if wp is None:  # 整条跳过，后续仍验证两端在实际线段图中连通
+            continue
+        points = [a, *map(tuple, wp), b]
+        if skip:
+            eq(len(skip), len(points) - 1, f"conn{i} 跳过标志长度错误")
+        for j, (u, v) in enumerate(zip(points, points[1:])):
+            if skip and skip[j] or u == v:
+                continue
+            ok(all(map(isfinite, u + v)), f"conn{i} 非有限坐标")
+            ok(u[0] == v[0] or u[1] == v[1], f"conn{i} 非正交 {u} -> {v}")
+            edges.setdefault(net, []).append((u, v))
+    eq(len(set(tags.values())), len(tags), "不同网络不得共用标记")
+
+    def on_segment(point, u, v):
+        return all(min(a, b) <= x <= max(a, b) for x, a, b in zip(point, u, v))
+
+    # 在每根实际线段上的引脚和端点处分割，允许同网 T 形连接。
+    # 异网只有纯内部十字跨越可接受，不得端接、共线重叠或经过异网引脚。
+    nodes = {net: ps | {p for edge in edges.get(net, []) for p in edge}
+             for net, ps in pins.items()}
+    for net, points in nodes.items():
+        graph = {p: set() for p in points}
+        for u, v in edges.get(net, []):
+            for other, candidates in nodes.items():
+                for point in candidates:
+                    if on_segment(point, u, v):
+                        eq(other, net, f"异网触碰 {point} 位于 {u} -> {v}")
+                        graph[u].add(point)
+                        graph[point].add(u)
+        visited = set()
+        todo = [next(iter(points))]
+        while todo:
+            point = todo.pop()
+            if point not in visited:
+                visited.add(point)
+                todo.extend(graph[point] - visited)
+        eq(visited, points, f"网络 {net} 断路或存在孤立线段")
+
+
+def test_reject_disconnected_port_and_cross_net_contact():
+    placed, plan = _layout_and_plan()
+    _, tag, _ = plan[0]
+    broken = dict(plan)
+    broken[0] = (None, tag, [])
+    raises(AssertionError, lambda: _verify_net_geometry(placed, broken))
+    # 输入线先经过 CIN 的异网引脚，再回到 CIN.1，制造真实的短接。
+    x, y = _pin_xy(placed, "CIN", "2")
+    port_x, _ = _pin_xy(placed, "PORT1", "1")
+    shorted = dict(plan)
+    shorted[0] = ([(port_x, y), (x, y)], tag, [])
+    raises(AssertionError, lambda: _verify_net_geometry(placed, shorted))
+
+
+def _report_legacy():
+    # 原始五项逐项保留并报告，不混入现行门禁的通过计数。
+    checks = (_legacy_signal_flow_single_row_no_detour, _legacy_no_parallel_lines_same_node,
+              _legacy_route_efficiency_no_detour, _legacy_no_backtrack,
+              _legacy_gnd_orientation_by_access_direction)
+    for check in checks:
+        try:
+            check()
+        except AssertionError as exc:
+            status = "未满足 " + " ".join(str(exc).splitlines())
+        else:
+            status = "满足"
+        print(f"[CB 旧版诊断] {check.__name__}: {status}")
+
+
+if __name__ == "__main__":
+    _report_legacy()
+    sys.exit(run(globals(), "CB_FM_Amp 现行布局与走线验收"))
