@@ -192,15 +192,72 @@ def _build_fm_murata():
 # 用例
 # ---------------------------------------------------------------------------
 
+def _assert_covered_once(wires, a, b):
+    """按投影区间检查实际落图的正交段，允许拆段或更长的共享线。"""
+    axis = 0 if a[1] == b[1] else 1
+    fixed = 1 - axis
+    eq(a[fixed], b[fixed])
+    lo, hi = sorted((a[axis], b[axis]))
+    spans = []
+    for p, q in wires:
+        if any(abs(pt[fixed] - a[fixed]) > 1e-8 for pt in (p, q)):
+            continue
+        x, y = sorted((p[axis], q[axis]))
+        if min(y, hi) > max(x, lo) + 1e-8:
+            spans.append((max(x, lo), min(y, hi)))
+    cursor = lo
+    for x, y in sorted(spans):
+        ok(abs(x - cursor) < 1e-8, f"{a}->{b} 有缺口或重复: {spans}")
+        cursor = y
+    ok(abs(cursor - hi) < 1e-8, f"{a}->{b} 未完整画出: {spans}")
+
+
+def test_partial_shared_segments_use_drawn_geometry():
+    from test_wire_geometry_gate import Design, Inst, Pin
+
+    for mask in ([True, False], [False, True], [False, False, True]):
+        pts = [(0, 0), (10, 0), (10, 3)] if len(mask) == 2 else [
+            (0, 0), (4, 0), (4, 3), (10, 3)]
+        k = mask.index(True)
+        for shared in (False, True):
+            d = Design([Inst("A", "R", [Pin(1, *pts[0])]),
+                        Inst("B", "R", [Pin(1, *pts[-1])])])
+            routes = []
+            if shared:
+                prior = pts[k:k + 2][::-1]
+                d.add_wire(prior)
+                routes.append((prior, "N"))
+            ads_ops._wire_connection(d, dict(C(("A", 1), ("B", 1)), _net="N",
+                                             waypoints=pts[1:-1], _skip_segs=mask), routes)
+            for start, end in zip(pts, pts[1:]):
+                _assert_covered_once(d.wires, start, end)
+
+
+def test_rerouted_trunk_keeps_physical_branch():
+    from test_wire_geometry_gate import Design, Inst, Pin
+
+    d = Design([Inst("A", "R", [Pin(1, 0, 0)]),
+                Inst("B", "R", [Pin(1, 10, 0)]),
+                Inst("C", "R", [Pin(1, 5, 0)]),
+                Inst("X", "R", [Pin(1, 7, 1), Pin(2, 9, 1)], (7, -1, 9, 1))])
+    conns = [dict(C(("B", 1), ("A", 1)), waypoints=[(5, 0)], _net="N"),
+             dict(C(("A", 1), ("C", 1)), _bind_only=True, _net="N")]
+    routes = []
+    ads_ops._wire_all_connections(d, conns, routes)
+    _assert_covered_once(d.wires, (0, 0), (5, 0))
+    ok(any(net == "N" and (10, 0) in pts and any(y != 0 for _, y in pts)
+           for pts, net in routes), "主线必须绕开 X")
+    for pts, net in routes:
+        eq(net, "N")
+        for start, end in zip(pts, pts[1:]):
+            _assert_covered_once(d.wires, start, end)
+
+
 def test_fm_murata_full_build_routes_without_failure():
     """2026-10-09 实机停摆场景：全部连接必须在真几何上走通。"""
     d, conns = _build_fm_murata()
     routed = []
     ads_ops._wire_all_connections(d, conns, routed)   # 修复前在此抛 RuntimeError
-    # _bind_only 的连接（路径已被同网长线完全覆盖）只做网络绑定、不画线，
-    # 也不进 routed —— 应按画线连接数核对
-    drawable = [c for c in conns if not c.get("_bind_only")]
-    eq(len(routed), len(drawable), "每条需要画线的连接都应完成走线")
     ok(len(d.wires) > 0, "导线应真实落入设计")
 
     # 全部段正交、无零长
@@ -214,6 +271,26 @@ def test_fm_murata_full_build_routes_without_failure():
     # 关键回归点：Q1.c -> LC.2 的最短直角路径在失败现场被绕行线堵死；
     # 修复后应作为两点一拐的直连成功（按实例引脚实测坐标定位，避免整体平移时误报）。
     insts = {i.name: i for i in d.instances}
+    # 每个有规划网络的连接都应能沿同网导线到达，不能只核对 routed 总数。
+    def endpoint(ref):
+        p = next(p for p in insts[ref[0]].inst_pins if p.master_pin == str(ref[1]))
+        return p.snap_point.x, p.snap_point.y
+
+    for conn in conns:
+        if conn.get("_net") is None:
+            continue
+        segments = ads_ops._same_net_segments(routed, conn["_net"])
+        ok(ads_ops._wire_path_exists(endpoint(conn["a"]), endpoint(conn["b"]), segments),
+           f"同网导线不连通: {conn}")
+        for start, end in segments:
+            _assert_covered_once(d.wires, start, end)
+
+    # FM 实机漏段：LC.1 到 VCC.1 的末段共享，首段曾被布尔掩码误删。
+    lc, vcc = endpoint(("LC", 1)), endpoint(("VCC", 1))
+    corner = (lc[0], vcc[1])
+    _assert_covered_once(d.wires, lc, corner)
+    _assert_covered_once(d.wires, corner, vcc)
+    ok(any(net == "LC.1" and lc in pts for pts, net in routed), "LC.1 必须接入电源网")
     p_q1 = next((p.snap_point.x, p.snap_point.y)
                 for p in insts["Q1"].inst_pins if p.master_pin == "1")
     p_lc = next((p.snap_point.x, p.snap_point.y)

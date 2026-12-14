@@ -275,6 +275,9 @@ def test_workspace_mismatch_pure_function():
     msg = server_mod.workspace_mismatch(WS_A, WS_B)
     ok(msg is not None)
     contains(msg, WS_B)
+    if os.name == "posix":
+        ok(server_mod.workspace_mismatch("/tmp/WorkspaceA", "/tmp/workspacea") is not None)
+    ok(server_mod.workspace_mismatch(r"\\host\share\Demo", r"\\HOST\SHARE\demo") is None)
     # Windows 大小写与斜杠差异不算不同工作区
     ok(server_mod.workspace_mismatch("C:/test/ads/WorkspaceA",
                                      "c:\\test\\ads\\workspacea\\") is None)

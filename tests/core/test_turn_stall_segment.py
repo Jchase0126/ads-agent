@@ -433,9 +433,53 @@ def test_ledger_entries_summarize_calls_and_skip_system_hints():
     ok(len(operations[0]) <= len("list_designs()") + 120 + 4 + 360 + 2, "参数与结果都要截断")
 
 
+def test_budget_pins_current_messages_and_accounts_for_reasoning():
+    old = [{"role": "user", "content": "old"}, {"role": "assistant", "content": "ok"}]
+    req = [{"role": "user", "content": "current"}, {"role": "user", "content": "S11"}]
+    thought = {"role": "assistant", "content": "", "reasoning_content": "r" * 10000}
+    summary = {"role": "user", "content": "finalize"}
+    for auto in (False, True):
+        turn = agent.Turn({"context_budget_chars": 3000, "budget_auto_segment": auto}, [])
+        eq(turn._context_size([thought]), 10024)
+        out, size = turn._fit_context(old + req + [thought], lambda e: None)
+        eq(out[-2:], req)
+        ok(size <= 3000)
+        turn._request_msgs = req
+        out, size = turn._apply_context_budget_sized(old + req + [thought, summary])
+        eq(out[-3:], req + [summary])
+        ok(size <= 3000)
+
+
+def test_context_restores_recent_turn_and_rolls_back_failed_handoff():
+    old = [{"role": "user", "content": "x" * 5000},
+           {"role": "assistant", "content": "old"}]
+    recent = [{"role": "user", "content": "优化 S11"},
+              {"role": "assistant", "content": "调整电感"},
+              {"role": "user", "content": "继续"}]
+    turn = agent.Turn({"context_budget_chars": 3000}, [])
+    for failure in (RuntimeError("fail"), {"role": "user", "content": "h" * 4000}):
+        with patch.object(turn, "_build_handoff", side_effect=[failure]):
+            out, size = turn._fit_context(old + recent, lambda e: None)
+        eq(out[-3:], recent)
+        ok(size <= 3000)
+        eq(turn._handoff_context, [])
+        eq(turn._handoff_entries, [])
+        eq(turn._segments, 1)
+
+
+def test_oversized_request_stops_before_model_call():
+    with patch.object(agent, "SYSTEM_PROMPT", "SYS"):
+        calls = []
+        _, events = _run({"context_budget_chars": 2000},
+                         [{"role": "user", "content": "x" * 3000}],
+                         lambda *a, **kw: calls.append(1), lambda *a, **kw: {})
+    eq(calls, [])
+    ok(any(e["type"] == "error" and "context_budget_chars" in e["message"] for e in events))
+
+
 def test_tiny_budget_does_not_enter_handoff():
     """预算小到连账本的说明头都放不下时走旧压缩，不在续跑里空转。"""
-    cfg = {"context_budget_chars": 200, "max_tool_steps": 3}
+    cfg = {"context_budget_chars": 350, "max_tool_steps": 3}
     requests = []
 
     def stream(cfg, messages, tools=None, **kw):
@@ -459,16 +503,20 @@ def test_tiny_budget_does_not_enter_handoff():
 def test_turn_time_limit_finalises_with_honest_reason():
     cfg = {"turn_time_limit_s": 0.05}
     requests = []
+    now = 0.0
 
     def stream(cfg, messages, tools=None, **kw):
+        nonlocal now
         requests.append(tools)
-        time.sleep(0.03)
+        now += 0.03
         if tools is None:
             return {"content": "时间到，收尾。"}, None
         return {"tool_calls": [_call(f"c{len(requests)}", "get_workspace_info",
                                     {"i": len(requests)})]}, None
 
-    turn, events = _run(cfg, [], stream, lambda *a, **kw: {"ok": True})
+    with patch.object(agent, "time", wraps=time) as clock:
+        clock.perf_counter.side_effect = lambda: now
+        turn, events = _run(cfg, [], stream, lambda *a, **kw: {"ok": True})
     eq(turn.finished_reason, "time_limit")
     eq(turn.steps_used, 2, "第 2 步后累计运行时间超过 0.05 秒，不再发起新的工具步")
     ok(any("运行时间已达到上限" in t for t in _notices(events)))

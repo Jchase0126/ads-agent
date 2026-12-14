@@ -26,8 +26,8 @@ for _path in (HERE, ROOT, os.path.join(ROOT, "addon", "ads_agent")):
 import dds_display as dd  # noqa: E402
 
 
-DATASET = "D:/work/sim_run/CG_from_S.ds"
-OUT_DIR = "D:/work/sim_run"
+OUT_DIR = os.path.abspath(os.path.join("work", "sim_run"))
+DATASET = os.path.join(OUT_DIR, "CG_from_S.ds")
 
 PLOT_KINDS = ("rect", "stacked", "smith", "polar", "list")
 REAL_ONLY_KINDS = ("rect", "stacked")
@@ -334,7 +334,7 @@ class CheckSpecFeasibleTest(unittest.TestCase):
 # ---------------------------------------------------------------------------
 class TopLevelMarkersTest(unittest.TestCase):
     def _norm(self, markers, plots=None):
-        spec = {"version": 1, "dataset": r"C:\data\x.ds",
+        spec = {"version": 1, "dataset": DATASET,
                 "plots": plots or [{"kind": "rect", "expressions": ["dB(S(1,1))"]}],
                 "markers": markers}
         return dd.normalize_spec(spec)
@@ -354,7 +354,7 @@ class TopLevelMarkersTest(unittest.TestCase):
         self.assertEqual(norm["plots"][0]["markers"][0]["at"], "2GHz")
 
     def test_absent_markers_leave_plot_untouched(self):
-        spec = {"version": 1, "dataset": r"C:\data\x.ds",
+        spec = {"version": 1, "dataset": DATASET,
                 "plots": [{"kind": "rect", "expressions": ["dB(S(1,1))"]}]}
         self.assertEqual(dd.normalize_spec(spec)["plots"][0]["markers"], [])
 

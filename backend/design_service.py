@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import re
 import threading
@@ -177,7 +178,7 @@ def build_spec(raw: dict) -> dict:
 # 编排
 # ---------------------------------------------------------------------------
 
-def _norm_ws_path(p) -> str:
+def normalize_workspace_path(p) -> str:
     """工作区路径归一化：Windows 下大小写与分隔符差异不算"换工作区"。
 
     注意 normpath("") 会返回 "."，空值必须先判掉。
@@ -185,7 +186,10 @@ def _norm_ws_path(p) -> str:
     p = str(p or "").strip()
     if not p:
         return ""
-    return os.path.normcase(os.path.normpath(p))
+    # ADS 传来的盘符绝对路径和 UNC 路径可能来自 Windows 主机。
+    # 普通 POSIX 路径仍区分大小写，避免混淆两个不同的工作区。
+    path = ntpath if (re.match(r"^[a-zA-Z]:[\\/]", p) or p.startswith("\\\\")) else os.path
+    return path.normcase(path.normpath(p))
 
 
 def verify_workspace(cfg: dict, job: dj.DesignJob):
@@ -201,9 +205,9 @@ def verify_workspace(cfg: dict, job: dj.DesignJob):
         return None
     if not isinstance(info, dict) or not info.get("workspace_open"):
         return None
-    current = _norm_ws_path(info.get("path"))
+    current = normalize_workspace_path(info.get("path"))
     recorded_raw = str((job.design or {}).get("workspace") or "").strip()
-    recorded = _norm_ws_path(recorded_raw)
+    recorded = normalize_workspace_path(recorded_raw)
     if not current:
         return None
     if recorded and recorded != current:

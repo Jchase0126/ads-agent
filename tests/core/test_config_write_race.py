@@ -375,11 +375,14 @@ def test_phantom_lock_is_reclaimed_immediately():
     lock = ads_auth.config_lock()
     ok(lock.acquire(timeout=2), "首次加锁应成功")
 
-    handle = open(lock.path, "r+")        # 占住文件 -> unlink 必然失败
-    try:
-        lock.release()
-    finally:
-        handle.close()
+    if os.name == "nt":
+        with open(lock.path, "r+"):
+            lock.release()
+    else:
+        # POSIX 允许删除仍打开的文件，显式模拟 Windows 的共享冲突。
+        from unittest.mock import patch
+        with patch.object(ads_auth.os, "unlink", side_effect=PermissionError("busy")):
+            lock.release()
 
     eq(os.path.exists(lock.path), True, "前置条件：锁文件没能删掉")
     ok(os.path.getmtime(lock.path) < 1000,

@@ -130,8 +130,10 @@ with tempfile.TemporaryDirectory() as td:
     check("未设环境变量标记", r["libraries"][0]["abs_path_resolved"], False)
 
 # 绝对路径
-check("绝对路径原样", M._resolve_defs_path(["D:/x/y"], "C:/defs"),
-      M._norm_path("D:/x/y"))
+absolute_target = "D:/x/y" if os.name == "nt" else "/x/y"
+defs_base = "C:/defs" if os.name == "nt" else "/defs"
+check("绝对路径原样", M._resolve_defs_path([absolute_target], defs_base),
+      M._norm_path(absolute_target))
 
 # 空 tokens
 check("空 tokens 返回空", M._resolve_defs_path([], "C:/defs"), "")

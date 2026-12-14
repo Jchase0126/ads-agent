@@ -1224,7 +1224,8 @@ def _validate_entry(info: zipfile.ZipInfo, limits: dict) -> tuple[str, bool]:
     relative, is_dir = _normalize_member(info.filename)
 
     mode = _entry_mode(info)
-    if mode:
+    # zipfile.writestr 可仅写入权限位（如 0o600），此时类型由路径末尾的 / 决定。
+    if stat.S_IFMT(mode):
         if stat.S_ISLNK(mode):
             # 符号链接：解压出来指向包外的话，后续任何"读这个文件"的操作都会
             # 变成任意文件读取。宁可不支持。

@@ -206,15 +206,7 @@ def _decode_upload_filename(headers) -> str:
 
 def workspace_mismatch(current_path: str, target_workspace: str):
     """打开设计前的工作区核对。不一致返回给用户看的说明，一致返回 None。"""
-    import os as _os
-
-    def norm(p):
-        p = str(p or "").strip()
-        if not p:
-            return ""
-        # 注意 normpath("") == "."，必须先判空
-        return _os.path.normcase(_os.path.normpath(p))
-
+    norm = design_svc.normalize_workspace_path
     target = norm(target_workspace)
     if not target or not current_path:
         return None

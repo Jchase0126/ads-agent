@@ -1933,9 +1933,12 @@ class TestDuplicatePointReuse(unittest.TestCase):
             job = oo.start_job(dict(spec), {}, threading.Event(),
                                executor=FakeExecutor(spec), train_table=FakeTrainTable(),
                                provenance=FakeProvenance())
-            thread = next(t for t in threading.enumerate()
-                          if t.name == f"opt-{job.job_id}")
-            thread.join(10)
+            # 快速执行器可能在 start_job 返回时已经结束，终态仍由下方断言检查。
+            thread = next((t for t in threading.enumerate()
+                           if t.name == f"opt-{job.job_id}"), None)
+            if thread is not None:
+                thread.join(10)
+                self.assertFalse(thread.is_alive(), "优化线程未在 10 秒内完成")
             jobs.append(job)
         for job in jobs:
             eq(job.state, oj.STATE_DONE)

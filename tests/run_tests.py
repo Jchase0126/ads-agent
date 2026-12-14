@@ -215,6 +215,7 @@ def main() -> int:
     print("=" * 72)
 
     failed, skipped, timed_out, passed = [], [], [], []
+    socket_denied = []
     expected_skips = []      # 含"已声明的预期跳过"的文件：放行，但那些用例没执行
     for filename, label, layer, needs_pyside in cases:
         path = os.path.join(HERE, filename)
@@ -253,7 +254,8 @@ def main() -> int:
             continue
 
         for line in text.splitlines():
-            if line.startswith("结果:") or line.strip().startswith(("ok ", "FAIL", "SKIP")):
+            if (line.startswith(("结果:", "[CB 旧版诊断]", "[CB_FM_Amp 规划指标]"))
+                    or line.strip().startswith(("ok ", "FAIL", "SKIP"))):
                 print(f"        {line.rstrip()}")
 
         if rc == 0:
@@ -265,6 +267,8 @@ def main() -> int:
             print(text[-3000:])
             print("-" * 72)
             failed.append(filename)
+            if "[WinError 10013]" in text:
+                socket_denied.append(filename)
 
     print("=" * 72)
     broken = failed + timed_out
@@ -274,6 +278,9 @@ def main() -> int:
     if broken:
         print(f"结果: FAIL —— {summary}")
         print(f"未通过: {', '.join(broken)}")
+        if socket_denied:
+            print(f"其中 {len(socket_denied)} 个失败文件出现套接字访问被拒绝"
+                  f"（WinError 10013，仍计为失败，可能伴随其他错误）: {', '.join(socket_denied)}")
         if skipped:
             print(f"跳过（未执行，不计入通过）: {', '.join(skipped)}")
         return 1

@@ -2030,6 +2030,26 @@ def _box_owning_pin(pt, boxes):
     return owners[0] if owners else None
 
 
+def _shallow_pin_tap(a, b, box, pins, tap_pins=None):
+    """R20：仅允许浅穿本实例引脚，写入时还须命中同网引脚集合。"""
+    if not pins:
+        return False
+    eps = 1e-6
+    axis = 1 if abs(a[0] - b[0]) < eps else 0
+    cross = 1 - axis
+    low = max(box[axis], min(a[axis], b[axis]))
+    high = min(box[axis + 2], max(a[axis], b[axis]))
+    if high - low > 0.5 + eps:
+        return False
+    for pin in pins:
+        if abs(pin[cross] - a[cross]) >= eps or not low - eps <= pin[axis] <= high + eps:
+            continue
+        if tap_pins is None or any(abs(px - pin[0]) < eps and abs(py - pin[1]) < eps
+                                   for px, py in tap_pins):
+            return True
+    return False
+
+
 def _route_clear(points, boxes, routes, endpoints=None, pin_boxes=(), net=None,
                  tap_pins=()):
     """正交走线清空检查。routes 元素是 (折线, net 标签) 或裸折线(视作
@@ -2038,21 +2058,12 @@ def _route_clear(points, boxes, routes, endpoints=None, pin_boxes=(), net=None,
     线段,不再各拉平行线)。
 
     tap_pins（2026-09-30 R20）：与本连线同电气节点的全部引脚点 ——
-    线段恰好穿过其中某个引脚 = 合法 T 搭（T 落在已验证节点上），
+    线段在符号内相交不超过 0.5 格且命中该符号的同网引脚才是合法 T 搭，
     不算穿体。真实电容/电阻符号的顶板常高出引脚行 ~0.06 格，同网
     直连被误判穿体后 _route_around 各自绕行，画出重复竖线与平行
     车道（CE_FM_Amp_AGENT 输出行实测）。"""
     ends = endpoints if endpoints is not None else {points[0], points[-1]}
     exempt = set(pin_boxes)
-
-    def _through_tap_pin(a, b):
-        for (px, py) in tap_pins:
-            on = (abs(a[0] - b[0]) < 1e-9 and abs(px - a[0]) < 1e-6
-                  and min(a[1], b[1]) - 1e-6 <= py <= max(a[1], b[1]) + 1e-6)                 or (abs(a[1] - b[1]) < 1e-9 and abs(py - a[1]) < 1e-6
-                    and min(a[0], b[0]) - 1e-6 <= px <= max(a[0], b[0]) + 1e-6)
-            if on:
-                return True
-        return False
 
     for a, b in zip(points, points[1:]):
         if a == b:
@@ -2065,7 +2076,7 @@ def _route_clear(points, boxes, routes, endpoints=None, pin_boxes=(), net=None,
             # 端点豁免按**真实引脚**判定（2026-10-14，见 _segment_hits_box）
             pins = entry[2] if len(entry) > 2 else None
             if _segment_hits_box(a, b, box, strict=name in exempt, pins=pins):
-                if _through_tap_pin(a, b):
+                if tap_pins and _shallow_pin_tap(a, b, box, pins, tap_pins):
                     continue
                 return False
         for old_route in routes:
@@ -2120,10 +2131,14 @@ def _route_around(start, end, boxes, routes, pin_boxes=(), net=None,
                 if not any(left < x < right and bottom < y < top
                            for _be in boxes
                            for left, bottom, right, top in (_be[1],))}
-        queue = [(0.0, 0, start, None, (start,))]
+        # A*：剩余曼哈顿距离是正交路径代价的下界。缓存仅限本次网格。
+        xpos = {v: i for i, v in enumerate(grid_xs)}
+        ypos = {v: i for i, v in enumerate(grid_ys)}
+        clear = {}
+        queue = [(0.0, 0.0, 0, start, None, (start,))]
         best = {}
         while queue:
-            cost, bends, point, direction, path = heapq.heappop(queue)
+            _, cost, bends, point, direction, path = heapq.heappop(queue)
             state = (point, direction)
             if cost > best.get(state, float("inf")) + 1e-8:
                 continue
@@ -2135,7 +2150,7 @@ def _route_around(start, end, boxes, routes, pin_boxes=(), net=None,
                 return turns + [end]
             x, y = point
             neighbors = []
-            ix, iy = grid_xs.index(x), grid_ys.index(y)
+            ix, iy = xpos[x], ypos[y]
             for nx in (ix - 1, ix + 1):
                 if 0 <= nx < len(grid_xs):
                     neighbors.append(((grid_xs[nx], y), "h"))
@@ -2143,16 +2158,21 @@ def _route_around(start, end, boxes, routes, pin_boxes=(), net=None,
                 if 0 <= ny < len(grid_ys):
                     neighbors.append(((x, grid_ys[ny]), "v"))
             for neighbor, new_dir in neighbors:
-                if neighbor not in grid or not _route_clear(
-                        (point, neighbor), boxes, routes, {start, end},
-                        pin_boxes=pin_boxes, net=net):
+                if neighbor not in grid:
                     continue
                 turn = direction is not None and direction != new_dir
                 next_cost = cost + abs(neighbor[0] - x) + abs(neighbor[1] - y) + (0.2 if turn else 0)
                 next_state = (neighbor, new_dir)
                 if next_cost + 1e-8 < best.get(next_state, float("inf")):
+                    edge = (point, neighbor)
+                    if edge not in clear:
+                        clear[edge] = _route_clear(edge, boxes, routes, {start, end},
+                                                   pin_boxes=pin_boxes, net=net)
+                    if not clear[edge]:
+                        continue
                     best[next_state] = next_cost
-                    heapq.heappush(queue, (next_cost, bends + int(turn), neighbor,
+                    estimate = next_cost + abs(neighbor[0] - end[0]) + abs(neighbor[1] - end[1])
+                    heapq.heappush(queue, (estimate, next_cost, bends + int(turn), neighbor,
                                            new_dir, path + (neighbor,)))
         return None
 
@@ -2174,6 +2194,63 @@ def _route_around(start, end, boxes, routes, pin_boxes=(), net=None,
     raise RuntimeError(schematic_rules.format_stage_violation(
         schematic_rules.STAGE_WRITE,
         f"无法找到不穿元件、不交叉的正交走线：{start} -> {end}"))
+
+
+def _wire_gaps(a, b, segments, eps=_GEOM_EPS_WRITE):
+    """从正交段中扣除已画的共线区间，返回按原方向排列的缺口。"""
+    axis = 0 if abs(a[0] - b[0]) > eps else 1
+    other = 1 - axis
+    lo, hi = sorted((a[axis], b[axis]))
+    if hi - lo <= eps:
+        return []
+    intervals = []
+    for c, d in segments:
+        if abs(c[other] - a[other]) > eps or abs(d[other] - a[other]) > eps:
+            continue
+        left, right = sorted((c[axis], d[axis]))
+        if right > lo and left < hi:
+            intervals.append((max(lo, left), min(hi, right)))
+
+    def point(value):
+        return (value, a[1]) if axis == 0 else (a[0], value)
+
+    gaps = []
+    cursor = lo
+    for left, right in sorted(intervals):
+        if left > cursor + eps:
+            gaps.append((point(cursor), point(left)))
+        cursor = max(cursor, right)
+    if hi > cursor + eps:
+        gaps.append((point(cursor), point(hi)))
+    if a[axis] > b[axis]:
+        return [(end, start) for start, end in reversed(gaps)]
+    return gaps
+
+
+def _same_net_segments(routes, net):
+    if net is None:
+        return []
+    return [(a, b) for route in routes if isinstance(route, tuple) and route[1] == net
+            for a, b in zip(route[0], route[0][1:])]
+
+
+def _wire_path_exists(start, end, segments):
+    """同网线段经端点或 T 接可达时，才能省去整条连接。"""
+    if geometry_policy.points_equal(start, end, _GEOM_EPS_WRITE):
+        return True
+    def on(seg, pt):
+        return geometry_policy.segment_through_point(*seg, pt, eps=_GEOM_EPS_WRITE)
+    todo = [seg for seg in segments if on(seg, start)]
+    unseen = set(segments).difference(todo)
+    while todo:
+        seg = todo.pop()
+        if on(seg, end):
+            return True
+        adjacent = {s for s in unseen if any(on(seg, p) for p in s)
+                    or any(on(s, p) for p in seg)}
+        unseen.difference_update(adjacent)
+        todo.extend(adjacent)
+    return False
 
 
 def _wire_connection(design, conn, routes=None) -> None:
@@ -2198,11 +2275,13 @@ def _wire_connection(design, conn, routes=None) -> None:
     pb = _find_pin_on(inst(conn["b"][0]), conn["b"][1])
     x1, y1 = _xy_point(pa.snap_point)
     x2, y2 = _xy_point(pb.snap_point)
-    if conn.get("_bind_only"):
-        # 走线计划:该连接的导线已由同 net 前序连接画出(共享走廊),
-        # 这里只做网络绑定 —— 重复画会构成"完全重合线段"(几何门禁)
+    # 规划时的主线可能尚未写入或已绕行。只复用能证明覆盖的同网几何。
+    existing = routes if routes is not None else []
+    net = conn.get("_net")
+    covered = _same_net_segments(existing, net)
+    if conn.get("_bind_only") and _wire_path_exists((x1, y1), (x2, y2), covered):
         _bind_pins(design, pa, pb)
-        return [(x1, y1), (x2, y2)]
+        return
     # 同网引脚点（R20）：T 搭合法性判定用 —— 本连线的电气节点上
     # 全部引脚（含自身两端）都是已验证节点；真实电容/电阻顶板高出
     # 引脚行 ~0.06 格，同网直连无此豁免会被误判穿体后各自绕行
@@ -2221,8 +2300,6 @@ def _wire_connection(design, conn, routes=None) -> None:
     for pt in ((x1, y1), (x2, y2)):
         pin_boxes.extend(_box_owning_pins(pt, boxes))
     pin_boxes = list(dict.fromkeys(pin_boxes))
-    net = conn.get("_net")
-    existing = routes if routes is not None else []
     if conn.get("waypoints"):
         pts = [(x1, y1)] + [(float(w[0]), float(w[1]))
                             for w in conn["waypoints"]] + [(x2, y2)]
@@ -2236,15 +2313,15 @@ def _wire_connection(design, conn, routes=None) -> None:
                             pin_boxes=pin_boxes, net=net, tap_pins=tap_pins)
     # ADS 对多折点 wire 的显示并不稳定；逐段建立水平/垂直线，避免 GUI
     # 把首尾引脚直接画成一条跨图斜线。网络仍由下面的显式绑定保证。
-    # _skip_segs:走线计划判定与同 net 前序连接重合的段(下标对 pts 的
-    # 段序列)——跳过绘制,只保留网络绑定(重复段消除,2026-09-29)。
-    skip = set(conn.get("_skip_segs") or [])
-    for k, (a, b) in enumerate(zip(pts, pts[1:])):
-        if abs(a[0] - b[0]) > 1e-8 and abs(a[1] - b[1]) > 1e-8:
+    # 规划器的布尔掩码不是段号。写入阶段按实际覆盖重新消重，
+    # 也适用于规划路径失效、部分重合和长线晚于短线写入的情形。
+    for a, b in zip(pts, pts[1:]):
+        if abs(a[0] - b[0]) > _GEOM_EPS_WRITE and abs(a[1] - b[1]) > _GEOM_EPS_WRITE:
             raise RuntimeError(schematic_rules.format_violation(
                 "R-01", f"走线包含斜段: {a} -> {b}"))
-        if a != b and k not in skip:
-            design.add_wire([a, b])
+        for left, right in _wire_gaps(a, b, covered):
+            design.add_wire([left, right])
+            covered.append((left, right))
     _bind_pins(design, pa, pb)
     if routes is not None:
         routes.append((pts, net))
@@ -2260,8 +2337,11 @@ def _wire_all_connections(design, connections, routed) -> None:
     找不到任何正交路径，整图构建失败）。延后后其余连接先占位，被拒
     连接在剩余空位上重寻，实测全图可通。
     """
-    deferred = []
+    deferred, shared = [], []
     for conn in connections:
+        if conn.get("_bind_only"):
+            shared.append(conn)
+            continue
         try:
             _wire_connection(design, conn, routed)
         except RuntimeError as wire_err:
@@ -2275,14 +2355,15 @@ def _wire_all_connections(design, connections, routed) -> None:
             # 不成立 —— 一并剥掉，避免跳过错误的段
             deferred.append({k: v for k, v in conn.items()
                              if k not in ("waypoints", "_skip_segs")})
-    for conn in deferred:
+    # 主线重寻完成后才判断依赖它的分支是否仍有覆盖。
+    for conn in deferred + shared:
         try:
             _wire_connection(design, conn, routed)
         except RuntimeError as retry_err:
             raise RuntimeError(schematic_rules.format_stage_violation(
                 schematic_rules.STAGE_WRITE,
                 f"连接 {conn.get('a')} -> {conn.get('b')} 的走线失败"
-                f"（折点被拒后延后重寻仍未通过）：{retry_err}")) from retry_err
+                f"（延后重寻或补画分支未通过）：{retry_err}")) from retry_err
 
 
 # ---------------------------------------------------------------------------
@@ -2339,6 +2420,22 @@ def _design_wire_routes(design):
         if exact and len(pts) >= 2:
             routes.append((pts, None))
     return routes
+
+
+def _verify_drawn_routes(actual, routes, geo):
+    """落盘几何覆盖与引脚网络检查互补。允许 ADS 合并或拆分线段。"""
+    missing = []
+    for pts, net in routes:
+        for a, b in zip(pts, pts[1:]):
+            for left, right in _wire_gaps(a, b, actual, eps=_GEOM_EPS):
+                missing.append(f"{net or '未标记网络'} {left} → {right}")
+    if missing:
+        if geo["unverified"]:
+            geo["unverified"].append(
+                f"部分图形不可读，无法确认 {len(missing)} 处导线覆盖：" + "；".join(missing[:6]))
+        else:
+            geo["problems"].append(
+                f"保存后发现 {len(missing)} 处导线缺段：" + "；".join(missing[:6]))
 
 
 def _seg_violation(a, b, c, d):
@@ -2410,7 +2507,7 @@ def _annotation_issues(design, by_name: dict) -> list:
     return issues
 
 
-def _geometry_report(design) -> dict:
+def _geometry_report(design, expected_routes=()) -> dict:
     """读取设计里的真实导线几何并逐段复核，返回可序列化报告。
 
     检查项（全部基于读取到的几何，不是建图前的规划坐标）：
@@ -2449,6 +2546,8 @@ def _geometry_report(design) -> dict:
                 continue
             segments.append((a, b))
     report["n_segments"] = len(segments)
+    if expected_routes:
+        _verify_drawn_routes(segments, expected_routes, report)
 
     # 1) 斜段：硬错误（用户要求：每一段导线严格沿 X 或 Y）→ R-01
     for i, (a, b) in enumerate(segments):
@@ -2524,47 +2623,6 @@ def _geometry_report(design) -> dict:
                         exempt.add(nm)
         return exempt
 
-    # 各符号的引脚点（R20）：线段穿过某符号自身引脚 = T 搭在已验证
-    # 节点上，不算穿体 —— 与走线层 tap 豁免同口径
-    sym_pin_pts = {}
-    for inst in list(design.instances):
-        try:
-            plist = list(inst.inst_pins)
-        except Exception:  # noqa: BLE001
-            continue
-        nm = _inst_name(inst)
-        for p in plist:
-            sp = getattr(p, "snap_point", None)
-            if sp is None:
-                continue
-            try:
-                xy = _xy_point(sp)
-            except Exception:  # noqa: BLE001
-                continue
-            sym_pin_pts.setdefault(nm, []).append((round(xy[0], 6),
-                                                   round(xy[1], 6)))
-
-    def _through_sym_pin(a, b, nm, box):
-        """T 搭豁免（R20）：线段穿过符号**自身引脚**、且与符号内部的
-        相交深度 <= 0.5 格 —— 引脚旁薄条擦过（真实 C 顶板高出引脚行
-        ~0.06、C/R 竖放体宽 0.25~0.5），是"长线 + 引脚 T 搭"的合法
-        形态；深穿（横穿整个符号体，如测试里 0.875 宽的 MLa）仍判
-        穿体违规。"""
-        for (px, py) in sym_pin_pts.get(nm, ()):
-            on = (abs(a[0] - b[0]) < 1e-6 and abs(px - a[0]) < 1e-6
-                  and min(a[1], b[1]) - 1e-6 <= py <= max(a[1], b[1]) + 1e-6)                 or (abs(a[1] - b[1]) < 1e-6 and abs(py - a[1]) < 1e-6
-                    and min(a[0], b[0]) - 1e-6 <= px <= max(a[0], b[0]) + 1e-6)
-            if not on:
-                continue
-            left, bottom, right, top = box
-            if abs(a[0] - b[0]) < 1e-6:      # 竖线:内部相交长度 = y 向
-                depth = min(top, max(a[1], b[1])) -                     max(bottom, min(a[1], b[1]))
-            else:                            # 横线:内部相交长度 = x 向
-                depth = min(right, max(a[0], b[0])) -                     max(left, min(a[0], b[0]))
-            if depth <= 0.5:
-                return True
-        return False
-
     for i, (a, b) in enumerate(segments):
         if abs(a[0] - b[0]) > _GEOM_EPS and abs(a[1] - b[1]) > _GEOM_EPS:
             continue                       # 斜段已在上面单独报过
@@ -2573,7 +2631,7 @@ def _geometry_report(design) -> dict:
             name, box = entry[0], entry[1]
             pins = entry[2] if len(entry) > 2 else None
             if _segment_hits_box(a, b, box, strict=name in exempt, pins=pins):
-                if _through_sym_pin(a, b, name, box):
+                if _shallow_pin_tap(a, b, box, pins):
                     continue
                 report["problems"].append(schematic_rules.format_violation(
                     "R-02",
@@ -6854,6 +6912,7 @@ def build_schematic(args: dict, ctx=None) -> dict:
         design = _open_design(library, cell, view, write=True)
 
     placed = []
+    expected_routes = []
     n_before = 0
     try:
         n_before = len(list(design.instances))
@@ -6911,7 +6970,9 @@ def build_schematic(args: dict, ctx=None) -> dict:
             # 追加模式：设计里已有旧导线，新布线必须避让 —— 从设计里现读；
             # 折点被在线复核拒绝的连接由 _wire_all_connections 延后重寻
             routed = _design_wire_routes(design)
+            old_count = len(routed)
             _wire_all_connections(design, connections, routed)
+            expected_routes.extend(routed[old_count:])
             return out
 
         # 注意：**不能用 db_uu.Transaction 包裹 add_instance** ——
@@ -6948,7 +7009,7 @@ def build_schematic(args: dict, ctx=None) -> dict:
         netlist_instances = _netlist_parameter_specs(by_name, instances)
         params_bad.extend(_verify_var_values(by_name, var_spec))
         conn_results = _check_connection_list(by_name, connections)
-        geo = _geometry_report(d2)
+        geo = _geometry_report(d2, expected_routes)
         annot_issues = _annotation_issues(d2, by_name)
         try:
             _nl = d2.generate_netlist()
